@@ -1,0 +1,474 @@
+"""선택형 로그인, 가상계좌, 관심종목과 관리자 화면."""
+import datetime as dt
+import copy
+import math
+import uuid
+from decimal import Decimal
+
+import pandas as pd
+import requests
+import streamlit as st
+
+from paper_client import AccountClient, AccountError, configuration
+from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
+from paper_portfolio import estimate_order, position_totals, order_rows
+
+ACCOUNT_UI_VERSION = 4
+ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정"]
+
+def enter_account(symbol=None, section="계좌 현황"):
+    st.session_state["paper_current_settings"] = saved_settings()
+    st.session_state["account_view"] = True
+    st.session_state["paper_section"] = section
+    if symbol:
+        st.session_state["paper_stock"] = symbol
+
+
+def leave_account():
+    st.session_state.pop("account_view", None)
+    st.session_state["paper_leave_requested"] = True
+
+
+SETTING_DEFAULTS = {
+    "history_count": 1250, "history_chart_ma": [5, 20, 60, 120],
+    "show_chart_alignment": True, "chart_alignment120": True,
+    "scan_region": "kr", "scan_markets": ["KOSPI", "KOSDAQ"],
+    "scan_min_days": 10, "scan_max_days": 60, "scan_max_width": 10.0,
+    "scan_recent_band": 3.0, "scan_min_touches": 2, "scan_basis": "종가",
+    "min_value_kr": 10.0, "min_value_us": 5.0, "scan_no_pinned": True,
+    "scan_drop_provisional": True, "scan_ma_periods": [5, 20, 60],
+    "scan_cluster": False, "scan_max_spread": 3.0,
+    "scan_ref_opt": "사용 안 함", "scan_ref_side": "above",
+}
+
+
+def saved_settings():
+    settings = copy.deepcopy(SETTING_DEFAULTS)
+    settings.update(st.session_state.get("chart_preferences", {}))
+    for key in SETTING_DEFAULTS:
+        if key in st.session_state:
+            settings[key] = st.session_state[key]
+    return settings
+
+
+def restore_settings(settings):
+    clean = copy.deepcopy(SETTING_DEFAULTS)
+    if not isinstance(settings, dict):
+        settings = {}
+    ranges = {"scan_min_days": (5, 60), "scan_max_days": (20, 120),
+              "scan_max_width": (3, 30), "scan_recent_band": (1, 5),
+              "scan_min_touches": (1, 5), "min_value_kr": (0, 100000),
+              "min_value_us": (0, 100000), "scan_max_spread": (.5, 10)}
+    enums = {"history_count": (120, 250, 500, 1250, 2500, 5000, 0), "scan_region": ("kr", "us"),
+             "scan_basis": ("종가", "고가·저가(꼬리 포함)"), "scan_ref_side": ("above", "below"),
+             "scan_ref_opt": ("사용 안 함", "5일선", "10일선", "20일선", "60일선", "120일선")}
+    lists = {"history_chart_ma": (5, 10, 20, 60, 120, 240), "scan_ma_periods": (5, 10, 20, 60, 120),
+             "scan_markets": ("KOSPI", "KOSDAQ")}
+    for key, default in clean.items():
+        value = settings.get(key)
+        if type(default) is bool and type(value) is bool:
+            clean[key] = value
+        elif key in enums and value in enums[key]:
+            clean[key] = value
+        elif key in lists and isinstance(value, list) and all(v in lists[key] for v in value):
+            clean[key] = list(dict.fromkeys(value))
+        elif key in ranges and type(value) in (int, float) and math.isfinite(value):
+            low, high = ranges[key]
+            if low <= value <= high:
+                clean[key] = int(value) if type(default) is int else float(value)
+    for key in ("scan_max_width", "scan_recent_band", "scan_max_spread"):
+        clean[key] = round(clean[key]*2)/2
+    clean["scan_max_days"] = max(clean["scan_max_days"], clean["scan_min_days"])
+    if clean["scan_ref_opt"] not in ["사용 안 함"] + [f"{n}일선" for n in clean["scan_ma_periods"]]:
+        clean["scan_ref_opt"] = "사용 안 함"
+    for key, value in clean.items():
+        st.session_state[key] = value
+    st.session_state["chart_preferences"] = clean
+
+
+def request_id(action, signature):
+    draft = st.session_state.get(action)
+    if not draft or draft["signature"] != signature:
+        draft = {"signature": signature, "id": str(uuid.uuid4())}
+        st.session_state[action] = draft
+    return draft["id"]
+
+
+def save_favorite(region, symbol, code, name):
+    favorite = dict(region=region, symbol=symbol, code=code, name=name)
+    if not st.session_state.get("paper_auth"):
+        st.session_state["pending_favorite"] = favorite
+        enter_account(symbol)
+        return
+    try:
+        client = AccountClient(configuration(), st.session_state["paper_auth"])
+        user = client.user()
+        client.rpc("paper_ensure_account")
+        client.favorite(user["id"], **favorite)
+        st.session_state["favorite_feedback"] = "관심종목에 저장했습니다."
+    except AccountError as exc:
+        st.session_state["favorite_feedback"] = str(exc)
+
+
+def stock_actions(region, symbol, code, name):
+    a, b, c, d = st.columns(4)
+    a.button("관심종목 저장", key=f"favorite_{region}_{symbol}",
+             on_click=save_favorite, args=(region, symbol, code, name))
+    b.button("이 종목 주문하기", key=f"trade_{region}_{symbol}", on_click=enter_account, args=(symbol, "주문하기"))
+    if st.session_state.get("paper_auth"):
+        c.button("내 계좌·수익", key=f"balance_{region}_{symbol}", on_click=enter_account)
+        d.button("주문·체결내역", key=f"orders_{region}_{symbol}", on_click=enter_account,
+                 args=(None, "주문·체결내역"))
+    feedback = st.session_state.pop("favorite_feedback", None)
+    if feedback:
+        st.caption(feedback)
+
+
+def login_form(client):
+    st.caption("차트와 스캔은 바로 이용할 수 있습니다. 로그인하면 가상계좌와 관심종목을 저장합니다.")
+    notice = st.session_state.pop("auth_notice", None)
+    if notice:
+        st.info(notice)
+    login, signup = st.tabs(["로그인", "회원가입"])
+    with login, st.form("paper_login", clear_on_submit=True):
+        email = st.text_input("이메일", key="paper_login_email")
+        password = st.text_input("비밀번호", type="password", key="paper_login_password")
+        submit = st.form_submit_button("로그인")
+    if submit:
+        try:
+            auth = client.login(email.strip(), password)
+            st.session_state["paper_auth"] = auth
+            client.rpc("paper_ensure_account")
+            preferences = client.rows("paper_preferences")
+            # Sidebar widgets are already drawn. Restore settings on the next rerun.
+            st.session_state["paper_restore_settings"] = preferences[0]["settings"] if preferences else {}
+            pending = st.session_state.get("pending_favorite")
+            if pending:
+                client.favorite(auth["user"]["id"], **pending)
+                st.session_state.pop("pending_favorite", None)
+            st.rerun()
+        except AccountError as exc:
+            st.error(str(exc))
+    with signup, st.form("paper_signup", clear_on_submit=True):
+        email_new = st.text_input("가입 이메일")
+        password_new = st.text_input("가입 비밀번호 (8자 이상)", type="password")
+        again = st.text_input("비밀번호 확인", type="password")
+        accepted = st.checkbox("가상매매 서비스 이용과 계정·거래내역 저장에 동의함")
+        signup_submit = st.form_submit_button("회원가입")
+    if signup_submit:
+        if not accepted or len(password_new) < 8 or password_new != again or "@" not in email_new:
+            st.error("이메일·비밀번호·동의 항목을 확인하세요.")
+        else:
+            try:
+                client.signup(email_new.strip(), password_new)
+                st.success("가입 요청을 접수했습니다. 확인 이메일이 도착하면 인증 후 로그인하세요.")
+            except AccountError as exc:
+                st.error(str(exc))
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def reference_quote(region, symbol, epoch):
+    # 공개 시세만 캐시함. 인증 정보와 사용자 잔고는 넣지 않음.
+    frame = confirmed_prices(region, symbol)
+    date = frame.index[-1].date()
+    price = Decimal(str(frame.Close.iloc[-1]))
+    rate, fx_date = exchange_rate(date) if region == "us" else (Decimal(1), date)
+    estimate_order(price, rate, 1, 0)
+    return {"date": date, "price": price, "rate": rate, "fx_date": fx_date}
+
+
+def quote_for(region, symbol):
+    import box
+    try:
+        return current_quote(region, symbol)
+    except (requests.RequestException, ValueError, KeyError):
+        quote = reference_quote(region, symbol, str(box.provisional_date(region)))
+        return dict(quote, eligible=False, reason="장중 시세 조회 실패 · 확정 종가 참고", source="확정 종가")
+
+
+@st.cache_data(ttl=5, show_spinner=False)
+def current_quote(region, symbol):
+    from paper_intraday import live_quote
+    quote = live_quote(region, symbol)
+    rate, date = (exchange_rate(quote["date"]-dt.timedelta(days=1)) if region == "us"
+                  else (Decimal(1), quote["date"]))
+    return dict(quote, rate=rate, fx_date=date)
+
+
+def valuation(positions):
+    rows, complete = [], True
+    for item in positions:
+        row = {"종목": f"{item['name']} ({item['code']})", "수량": item["quantity"],
+               "취득금액(원)": float(item["total_cost_krw"])}
+        try:
+            quote = quote_for(item["region"], item["symbol"])
+            date, price, rate, fx_date = (quote[k] for k in ("date", "price", "rate", "fx_date"))
+            row.update({"기준일": str(date), "평가 가격": float(price), "시세 기준 시각": quote.get("observed_at", str(date)),
+                        "시세 상태": quote.get("reason", "확정 종가"), "환율 기준일": str(fx_date),
+                        "통화": "KRW" if item["region"] == "kr" else "USD",
+                        **position_totals(item["total_cost_krw"], item["quantity"], price, rate)})
+        except (ValueError, requests.RequestException, KeyError):
+            complete = False
+            row["자료 상태"] = "평가 시세·환율 확인 필요"
+        rows.append(row)
+    return rows, complete
+
+
+def open_history(symbol):
+    st.session_state["history_stock"] = symbol
+    st.session_state["direct_search"] = True
+    st.session_state.pop("account_view", None)
+    st.session_state["paper_leave_requested"] = True
+
+
+def render_preferences(client, user_id):
+    with st.expander("관심종목·설정 저장", expanded=True):
+        favorites = client.rows("paper_watchlist", params={"order": "name.asc"})
+        if not favorites:
+            st.caption("종목 상세의 관심종목 저장 버튼으로 추가할 수 있습니다.")
+        for item in favorites:
+            a, b = st.columns([4, 1])
+            a.button(f"{item['name']} ({item['code']}) · 차트 열기",
+                     key=f"favorite_open_{item['region']}_{item['symbol']}",
+                     on_click=open_history, args=(item["symbol"],))
+            if b.button("삭제", key=f"favorite_delete_{item['region']}_{item['symbol']}"):
+                client.request("DELETE", "/rest/v1/paper_watchlist", token=client.token(),
+                               params={"region": f"eq.{item['region']}", "symbol": f"eq.{item['symbol']}"})
+                st.rerun()
+        if st.button("현재 차트 설정 저장"):
+            client.save_settings(user_id, st.session_state.get("paper_current_settings", saved_settings()))
+            st.success("검색 조건·표시 기간·이평선 설정을 계정에 저장했습니다.")
+
+
+def render_order_form(client, account, positions, live_enabled=True):
+    import stock_history
+    listing, unavailable = stock_history.catalog()
+    for label in unavailable:
+        st.warning(f"{label} 종목 목록 조회 대기")
+    if listing.empty:
+        return
+    symbol = st.selectbox("가상매매 종목", listing.index, key="paper_stock",
+                          format_func=lambda k: f"{listing.at[k,'Name']} ({listing.at[k,'Code']})")
+    region = listing.at[symbol, "Region"]
+    owned = sum(int(p["quantity"]) for p in positions if p["region"] == region and p["symbol"] == symbol)
+    quote = None
+    try:
+        with st.spinner("주문 기준 가격 확인 중…"):
+            quote = quote_for(region, symbol)
+        price_text = f"{quote['price']:,.0f}원" if region == "kr" else f"${quote['price']:,.2f}"
+        a, b, c = st.columns(3)
+        a.metric("조회 가격", price_text)
+        b.metric("주문 가능 현금", f"{float(account['cash_krw']):,.0f}원")
+        c.metric("보유 수량", f"{owned:,}주")
+        st.caption(f"시세 기준 {quote.get('observed_at', quote['date'])} · {quote.get('reason', '확정 종가 참고')}")
+        st.caption("현재가는 관측된 최근 거래 가격이며, 호가·잔량·체결 우선순위를 재현하지 않는 가상 체결입니다.")
+        if region == "us":
+            st.caption(f"예상 환산 환율: 1 USD = {quote['rate']:,.2f}원 · 환율 기준일 {quote['fx_date']}")
+    except (requests.RequestException, ValueError, KeyError):
+        st.warning("기준 가격·환율을 조회하지 못했습니다. 예상 금액 확인 후 주문할 수 있습니다.")
+    # form 밖에 두어 수량·매매 방향을 바꾸면 예상 금액도 즉시 갱신됨.
+    side = st.radio("주문 방향", ["buy", "sell"], horizontal=True, key="paper_order_side",
+                    format_func=lambda x: "매수" if x == "buy" else "매도")
+    kind = st.radio("주문 방식", ["limit", "market", "next_open"], horizontal=True, key="paper_order_kind",
+                    format_func=lambda x: {"limit": "지정가", "market": "장중 현재가", "next_open": "다음 거래일 시가"}[x])
+    limit = None
+    estimate_price = quote["price"] if quote else None
+    if kind == "limit":
+        limit = st.number_input("주문 가격(원)" if region == "kr" else "주문 가격(USD)",
+                                min_value=1.0 if region == "kr" else .000001,
+                                max_value=1000000000000.0,
+                                value=float(estimate_price) if estimate_price else (1.0 if region == "kr" else .01),
+                                step=1.0 if region == "kr" else .01, format="%.0f" if region == "kr" else "%.6f",
+                                key=f"paper_limit_{region}_{symbol}")
+        estimate_price = Decimal(str(limit))
+    quantity = st.number_input("수량(주)", 1, 1000000, 1, key="paper_order_quantity")
+    estimate = None
+    if quote:
+        estimate = estimate_order(estimate_price, quote["rate"], quantity, account["cash_krw"])
+        a, b = st.columns(2)
+        a.metric("예상 매수금액" if side == "buy" else "예상 매도금액", f"{estimate['krw_amount']:,.0f}원")
+        b.metric("기준 가격으로 매수 가능한 수량" if side == "buy" else "매도 가능한 보유 수량",
+                 f"{estimate['buying_power'] if side == 'buy' else owned:,}주")
+        if region == "us":
+            st.caption(f"달러 기준 예상 금액 ${estimate['local_amount']:,.2f}")
+        if side == "buy" and estimate["krw_amount"] > Decimal(str(account["cash_krw"])):
+            st.warning("현재 기준 가격으로는 현금이 부족합니다. 체결 시에도 현금이 부족하면 거절됩니다.")
+    unavailable_sell = side == "sell" and quantity > owned
+    if unavailable_sell:
+        st.warning("매도 수량이 보유 수량보다 많습니다.")
+    if kind == "limit":
+        st.info("매수는 관측 가격이 지정가 이하, 매도는 지정가 이상일 때 관측 가격으로 가상 체결합니다. 조건 미충족·장외 시간에는 취소할 때까지 대기합니다.")
+    elif kind == "market":
+        st.info("정규장의 최신 관측 가격으로 가상 체결합니다. 주문 이후 시각의 새로운 시세가 확인될 때 처리하며, 화면 가격과 체결가는 달라질 수 있습니다.")
+    else:
+        st.info("다음 거래일 시가 예약 주문입니다. 예상 금액과 실제 체결가·환율·금액은 달라집니다.")
+    if kind != "next_open" and not live_enabled:
+        st.warning("지정가·장중 거래 DB 업데이트가 필요합니다: sql/002_intraday_orders.sql")
+    closed_market = kind == "market" and (not quote or not quote.get("eligible", False))
+    if closed_market:
+        st.warning("현재 정규장 최신 시세로 체결할 수 없습니다. 지정가 대기 주문을 이용하거나 장중에 다시 확인하세요.")
+    with st.form("paper_order"):
+        approved = st.checkbox("선택한 주문 방식과 체결 시 잔고 확인을 이해함")
+        submit = st.form_submit_button("매수 주문" if side == "buy" else "매도 주문",
+                                       disabled=not client.service_key or quote is None or unavailable_sell or closed_market
+                                       or (kind != "next_open" and not live_enabled))
+    st.caption("가상계좌 화면이 열려 있는 동안 20초마다 대기 주문을 확인합니다. 화면을 닫으면 장중 체결 감시도 중단됩니다. "
+               "확인 사이에 지나간 가격은 소급 체결하지 않습니다. 현금·수량은 예약으로 묶지 않으며 체결 시 부족하면 거절합니다. 비용은 0 가정입니다.")
+    st.caption("미국 종목은 체결일 전 공시 환율로 원화 환산합니다. 환율 기준일은 거래내역에 남습니다.")
+    if st.button("새 주문 시작"):
+        st.session_state.pop("paper_order_request", None)
+        st.success("새 주문을 작성할 수 있습니다.")
+    if submit:
+        if not approved:
+            st.error("예약 체결 안내를 확인해 주세요.")
+            return
+        signature = (region, symbol, side, int(quantity), kind, str(limit))
+        nonce = request_id("paper_order_request", signature)
+        payload = {
+            "p_id": nonce, "p_region": signature[0], "p_symbol": symbol,
+            "p_code": str(listing.at[symbol, "Code"]), "p_name": listing.at[symbol, "Name"],
+            "p_side": side, "p_quantity": int(quantity)}
+        if kind != "next_open":
+            payload.update(p_kind=kind, p_limit_price=str(limit) if kind == "limit" else None)
+        order = client.rpc("paper_place_order" if kind == "next_open" else "paper_place_live_order", payload)
+        if kind == "next_open":
+            message = f"{next_order_date(order)} 시가 예정"
+        else:
+            message = "최신 장중 시세에서 가격 조건 확인 중 · 미충족 시 대기"
+        st.session_state["paper_notice"] = f"주문 접수: {message} · 주문번호 {order['id']}"
+        st.rerun()
+    st.caption("같은 내용으로 다시 누르면 동일 주문을 확인합니다. 추가 주문은 새 주문 시작을 누르세요.")
+
+
+def render_orders(client, orders):
+    st.subheader("주문·체결내역")
+    status = st.radio("내역 구분", ["전체", "예약", "체결", "취소·거절"], horizontal=True)
+    allowed = {"전체": {"pending", "filled", "cancelled", "rejected"}, "예약": {"pending"},
+               "체결": {"filled"}, "취소·거절": {"cancelled", "rejected"}}[status]
+    selected = [o for o in orders if o["status"] in allowed]
+    display = pd.DataFrame(order_rows(selected))
+    if display.empty:
+        st.info("해당 주문·체결 내역이 없습니다.")
+    else:
+        display["접수 시각(KST)"] = pd.to_datetime(display["접수 시각(KST)"], utc=True).dt.tz_convert("Asia/Seoul").dt.strftime("%Y-%m-%d %H:%M:%S")
+        st.dataframe(display, hide_index=True, column_config={
+            "체결금액(원)": st.column_config.NumberColumn(format="%,.0f"),
+            "실현손익(원)": st.column_config.NumberColumn(format="%,.0f")})
+    st.caption("최근 주문 200건 · 체결가·수량·체결금액·환율·실현손익을 표시합니다. 예약 주문은 체결 전이므로 체결가가 없습니다.")
+    for order in selected:
+        if order["status"] == "pending" and st.button(
+                f"{order['name']} · {order['quantity']}주 예약 취소", key=f"cancel_{order['id']}"):
+            client.rpc("paper_cancel_order", {"p_id": order["id"]})
+            st.rerun()
+
+
+def render_admin(client):
+    if not client.rpc("paper_is_admin"):
+        return
+    with st.expander("관리자 · 가상계좌 관리"):
+        accounts = client.rpc("paper_admin_accounts")
+        st.dataframe(pd.DataFrame(accounts), hide_index=True)
+        if not accounts:
+            return
+        lookup = {a["user_id"]: a for a in accounts}
+        selected_id = st.selectbox("조정할 계정", list(lookup),
+                                   format_func=lambda uid: f"{lookup[uid]['email']} · {uid}")
+        with st.form("paper_admin_adjust"):
+            amount = st.number_input("가상 현금 조정(원)", -1000000000, 1000000000, 0)
+            reason = st.text_input("조정 사유 (3자 이상)")
+            submit = st.form_submit_button("관리자 조정 기록")
+        if submit:
+            nonce = request_id("paper_admin_request", (selected_id, amount, reason))
+            client.rpc("paper_admin_adjust", {"p_id": nonce, "p_user_id": selected_id,
+                                              "p_amount": amount, "p_reason": reason})
+            st.session_state["paper_notice"] = "조정과 변경 기록을 저장했습니다."
+            st.rerun()
+
+
+@st.fragment(run_every="20s")
+def render():
+    if st.session_state.pop("paper_leave_requested", False):
+        st.rerun(scope="app")
+    st.subheader("가상매매 · 내 계좌")
+    notice = st.session_state.pop("paper_notice", None)
+    if notice:
+        st.success(notice)
+    st.button("차트·스캔으로 돌아가기", on_click=leave_account)
+    config = configuration()
+    if not config["url"] or not config["anon_key"]:
+        st.info("계좌 서버 연결 설정을 준비 중입니다. 차트와 스캔은 계속 이용할 수 있습니다.")
+        st.caption("최초 가상자금 10,000,000원 · 이메일 로그인 · 다음 거래일 시가 예약")
+        return
+    try:
+        client = AccountClient(config, st.session_state.get("paper_auth"))
+        if not client.auth:
+            login_form(client)
+            return
+        user = client.user()
+        st.caption(f"로그인 계정 · {user['email']}")
+        if st.button("로그아웃"):
+            try:
+                client.request("POST", "/auth/v1/logout", token=client.token())
+            except AccountError:
+                st.session_state["auth_notice"] = "이 브라우저에서 로그아웃했습니다. 서버의 세션 종료 응답은 확인하지 못했습니다."
+            for key in list(st.session_state):
+                if key.startswith("paper_") or key in ("pending_favorite", "favorite_feedback"):
+                    st.session_state.pop(key, None)
+            st.rerun()
+        account = client.rpc("paper_ensure_account")
+        if client.service_key:
+            with st.spinner("확정 시가로 예약 주문 확인 중…"):
+                errors = sync_orders(client, user["id"])
+                if errors:
+                    st.warning(" / ".join(errors[:5]))
+            account = client.rpc("paper_ensure_account")
+        else:
+            st.warning("서버 체결 설정이 준비되면 가상 주문을 사용할 수 있습니다.")
+        positions = client.rows("paper_positions")
+        orders = client.rows("paper_orders", params={"order": "placed_at.desc", "limit": "200"})
+        try:
+            live_enabled = client.rpc("paper_trading_version") == "intraday-v1"
+        except AccountError:
+            live_enabled = False
+        section = st.radio("가상계좌 메뉴", ACCOUNT_SECTIONS, horizontal=True, key="paper_section")
+        if section == "계좌 현황":
+            marks, complete = valuation(positions)
+            cash = float(account["cash_krw"])
+            assets = cash + sum(r.get("평가금액(원)", 0) for r in marks)
+            capital = float(account["net_capital_krw"])
+            a, b, c = st.columns(3)
+            a.metric("주문 가능 현금", f"{cash:,.0f}원")
+            b.metric("총 평가자산", f"{assets:,.0f}원" if complete else "시세 확인 필요")
+            c.metric("누적 수익률", f"{(assets/capital-1)*100:+.2f}%" if complete and capital > 0 else "계산 불가")
+            # 전체 체결 매도의 실현손익임. 화면의 최근 200건 제한과 분리함.
+            sales = client.rows("paper_orders", params={"status": "eq.filled", "side": "eq.sell", "select": "realized_pnl"})
+            realized = sum(float(o.get("realized_pnl") or 0) for o in sales)
+            a, b, c = st.columns(3)
+            a.metric("누적 총손익", f"{assets-capital:+,.0f}원" if complete else "시세 확인 필요")
+            b.metric("보유 종목 평가손익", f"{sum(r.get('평가손익(원)',0) for r in marks):+,.0f}원" if complete else "시세 확인 필요")
+            c.metric("매도 실현손익", f"{realized:+,.0f}원")
+            st.caption("평가손익: 보유 중인 종목의 현재 평가 차익 · 실현손익: 매도 체결로 확정된 차익 · 최초 자금 10,000,000원, 관리자 입출금은 원금에 반영")
+            pending_count = sum(o["status"] == "pending" for o in orders)
+            st.caption(f"대기 중 {pending_count}건 · 평가 시세 기준은 종목별 표에 표시 · 수수료·세금·슬리피지 0 가정")
+            st.subheader("보유 종목 · 수익 현황")
+            if marks:
+                st.dataframe(pd.DataFrame(marks), hide_index=True, column_config={
+                    "수익률(%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                    "평가손익(원)": st.column_config.NumberColumn(format="%,.0f"),
+                    "평균 매입단가(원)": st.column_config.NumberColumn(format="%,.2f"),
+                    "평가금액(원)": st.column_config.NumberColumn(format="%,.0f")})
+            else:
+                st.info("보유 종목이 없습니다. 주문하기에서 종목·예상 금액을 확인하고 예약할 수 있습니다.")
+            a, b = st.columns(2)
+            a.button("종목 주문하기", on_click=enter_account, args=(None, "주문하기"))
+            b.button("주문·체결내역 보기", on_click=enter_account, args=(None, "주문·체결내역"))
+        elif section == "주문하기":
+            render_order_form(client, account, positions, live_enabled)
+        elif section == "주문·체결내역":
+            render_orders(client, orders)
+        else:
+            render_preferences(client, user["id"])
+        st.caption("분할·배당·합병에 따른 보유 수량과 현금 자동 조정은 추후 반영합니다.")
+        render_admin(client)
+    except (AccountError, ValueError, KeyError) as exc:
+        st.error(str(exc))

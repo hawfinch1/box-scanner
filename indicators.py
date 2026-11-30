@@ -1,9 +1,22 @@
 """확정 일봉 기준 관찰 지표."""
 import numpy as np
+import pandas as pd
 
 
 ALIGNMENT_RULE_VERSION = "ordered-ma-first-day-v1"
 
+
+
+def alignment_series(df, include_120=False):
+    periods = (5, 20, 60, 120) if include_120 else (5, 20, 60)
+    averages = pd.DataFrame({f"MA{p}": df.Close.rolling(p).mean() for p in periods})
+    valid = averages.notna().all(axis=1)
+    differences = averages.diff(axis=1).iloc[:, 1:]
+    averages["정배열"] = valid & differences.lt(0).all(axis=1)
+    averages["역배열"] = valid & differences.gt(0).all(axis=1)
+    averages["정배열 완성"] = (averages["정배열"] & ~averages["정배열"].shift(1, fill_value=False)
+                              & valid.shift(1, fill_value=False))
+    return averages
 
 def indicators(df, include_120=False):
     c = df.Close.to_numpy(float)
@@ -19,11 +32,9 @@ def indicators(df, include_120=False):
         out["20일선 위치"] = "60일선 위" if diff > 0 else "60일선 아래" if diff < 0 else "60일선과 같음"
     periods = (5, 20, 60, 120) if include_120 else (5, 20, 60)
     if n >= periods[-1] + 1:
-        today = np.array([c[-period:].mean() for period in periods])
-        previous = np.array([c[-period-1:-1].mean() for period in periods])
-        for label, sign in (("골든크로스", -1), ("데드크로스", 1)):
-            now_ordered = bool((np.diff(today) * sign > 0).all())
-            was_ordered = bool((np.diff(previous) * sign > 0).all())
+        series = alignment_series(df, include_120)
+        for label, column in (("골든크로스", "정배열"), ("데드크로스", "역배열")):
+            now_ordered, was_ordered = bool(series[column].iloc[-1]), bool(series[column].iloc[-2])
             out[label] = ("유지" if was_ordered else "오늘 완성") if now_ordered else "미충족"
     if n >= 21:
         now, prev = c[-20:], c[-21:-1]

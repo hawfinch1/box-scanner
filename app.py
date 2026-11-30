@@ -9,11 +9,22 @@ import streamlit as st
 import box
 import history_cases
 import outcomes
+import account_ui
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 4:
+    import importlib
+    import paper_market
+    importlib.reload(paper_market)
+    importlib.reload(account_ui)
 from touch_markers import add_touch_markers
+import indicators as indicator_module
+if not hasattr(indicator_module, "alignment_series"):
+    import importlib
+    importlib.reload(indicator_module)
+from alignment_chart import add_alignment_markers
 import mobile_ui
 
 # Hot updates can retain the previous helper module in Streamlit's process.
-if getattr(mobile_ui, "CHART_BOUNDS_VERSION", None) != 5:
+if getattr(mobile_ui, "CHART_BOUNDS_VERSION", None) != 6:
     import importlib
     importlib.reload(mobile_ui)
 import related_etfs
@@ -23,6 +34,9 @@ if getattr(related_etfs, "ETF_LOOKUP_VERSION", None) != 1:
 
 st.set_page_config(page_title="박스권 스캐너", page_icon="📦", layout="wide")
 mobile_ui.setup_mobile_ui()
+if "paper_restore_settings" in st.session_state:
+    account_ui.restore_settings(st.session_state.pop("paper_restore_settings"))
+    st.session_state["paper_current_settings"] = account_ui.saved_settings()
 
 KST = ZoneInfo("Asia/Seoul")  # 배포 서버는 UTC라 한국 시간으로 표시
 HISTORY_DAYS = 250  # 한 번에 받아 두는 일봉 수(약 1년, 120일선까지 계산 가능)
@@ -85,7 +99,9 @@ st.title("📦 박스권 스캐너")
 st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **횡보 후보** 종목을 찾아줍니다. "
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
 # 휴대폰에서는 사이드바가 접혀 있어 스캔 버튼이 안 보이므로 본문에도 버튼을 둔다
-scan_col, breakout_col, direct_col = st.columns(3)
+scan_col, breakout_col, direct_col, account_col = st.columns(4)
+account_col.button("가상매매 · 내 계좌" if st.session_state.get("paper_auth") else "가상매매 · 로그인",
+                   key="account_entry", on_click=account_ui.enter_account)
 direct_run = direct_col.button("개별주 검색 · 과거 박스")
 recent_run = breakout_col.button("방금 박스 돌파한 종목", key="recent_run")
 main_run = scan_col.button("🔍 스캔하기", type="primary", key="main_run",
@@ -93,50 +109,67 @@ main_run = scan_col.button("🔍 스캔하기", type="primary", key="main_run",
 
 # ───────────────────────── 사이드바: 기본 조건 → 스캔 버튼 → 세부 조건 ─────────────────────────
 with st.sidebar:
+    if st.session_state.get("paper_auth"):
+        st.caption("가상계좌 로그인 중")
+        st.button("내 계좌 · 수익 현황", key="sidebar_account", on_click=account_ui.enter_account)
+        st.button("주문 · 체결내역", key="sidebar_orders", on_click=account_ui.enter_account,
+                  args=(None, "주문·체결내역"))
+        st.divider()
     st.header("검색 조건")
-    region = st.radio("지역", list(REGIONS), format_func=lambda k: REGIONS[k]["label"], horizontal=True)
+    region = st.radio("지역", list(REGIONS), format_func=lambda k: REGIONS[k]["label"], horizontal=True, key="scan_region")
     R = REGIONS[region]
     if region == "kr":
-        market_opt = st.multiselect("시장", ["KOSPI", "KOSDAQ"], default=["KOSPI", "KOSDAQ"])
+        market_opt = st.multiselect("시장", ["KOSPI", "KOSDAQ"], default=["KOSPI", "KOSDAQ"], key="scan_markets")
     else:
         market_opt = ["NASDAQ"]
-    min_days = st.slider("최소 박스 기간 (거래일)", 5, 60, 10,
+    min_days = st.slider("최소 박스 기간 (거래일)", 5, 60, 10, key="scan_min_days",
                          help="5거래일 = 약 1주. 이 기간 이상 박스권을 유지한 종목만 표시합니다.")
-    max_width = st.slider("박스 폭 상한 (%)", 3.0, 30.0, 10.0, 0.5,
+    max_width = st.slider("박스 폭 상한 (%)", 3.0, 30.0, 10.0, 0.5, key="scan_max_width",
                           help="(상단-하단)/하단. 작을수록 더 좁고 단단한 박스입니다.")
-    recent_band = st.select_slider("최근 돌파 검색 확인폭 (%)", options=[i / 2 for i in range(2, 11)], value=3.0)
+    recent_band = st.select_slider("최근 돌파 검색 확인폭 (%)", options=[i / 2 for i in range(2, 11)], value=3.0, key="scan_recent_band")
     run = st.button("🔍 스캔하기", type="primary", use_container_width=True)
     st.caption("처음이라면 기본값 그대로 스캔해 보세요. 아래는 세부 조건입니다.")
 
     with st.expander("📦 세부 박스 조건"):
-        max_days = st.slider("최대 확인 기간 (거래일)", max(min_days, 20), 120, max(60, min_days),
+        if st.session_state.get("scan_max_days", 60) < max(min_days, 20):
+            st.session_state["scan_max_days"] = max(min_days, 20)
+        max_days = st.slider("최대 확인 기간 (거래일)", max(min_days, 20), 120, max(60, min_days), key="scan_max_days",
                              help="박스가 이어진 기간을 이만큼 거슬러 올라가며 찾습니다.")
-        min_touches = st.slider("상단·하단 최소 터치 횟수", 1, 5, 2,
+        min_touches = st.slider("상단·하단 최소 터치 횟수", 1, 5, 2, key="scan_min_touches",
                                 help="상단과 하단 근처에 각각 몇 번 이상 닿았는지. 높을수록 지지·저항이 뚜렷합니다.")
-        basis = st.radio("가격 기준", ["종가", "고가·저가(꼬리 포함)"], horizontal=True)
+        basis = st.radio("가격 기준", ["종가", "고가·저가(꼬리 포함)"], horizontal=True, key="scan_basis")
         min_value = st.number_input(f"최소 평균 거래대금 ({R['value_unit']})", 0.0, 100000.0,
                                     R["value_default"], R["value_step"], key=f"min_value_{region}",
                                     help="거래가 너무 적은 종목은 박스처럼 보여도 의미가 없어 제외합니다.")
-        no_pinned = st.checkbox("가격 고정 종목 제외", value=True,
+        no_pinned = st.checkbox("가격 고정 종목 제외", value=True, key="scan_no_pinned",
                                 help=f"인수합병 발표 후 매수가 근처에 묶여 거의 움직이지 않는 종목처럼, "
                                      f"하루 등락률 표준편차가 {PINNED_VOL}% 미만인 종목을 뺍니다.")
-        drop_prov = st.checkbox("잠정 봉 제외 (확정 종가로만 분석)", value=True,
+        drop_prov = st.checkbox("잠정 봉 제외 (확정 종가로만 분석)", value=True, key="scan_drop_provisional",
                                 help="국내는 다음 거래일 오전 9시 이후 새로 받은 시세부터 확정 대상으로 봅니다. 미국은 현지 장중 기준입니다.")
 
     with st.expander("📈 이동평균선"):
-        ma_periods = sorted(st.multiselect("사용할 이동평균선 (일)", MA_CHOICES, default=[5, 20, 60],
+        ma_periods = sorted(st.multiselect("사용할 이동평균선 (일)", MA_CHOICES, default=[5, 20, 60], key="scan_ma_periods",
                                            help="차트에 표시되고, 아래 조건에 쓰입니다."))
-        cluster = st.checkbox("이평선 밀집 종목만", value=False, disabled=len(ma_periods) < 2,
+        cluster = st.checkbox("이평선 밀집 종목만", value=False, disabled=len(ma_periods) < 2, key="scan_cluster",
                               help="선택한 이평선들이 한곳에 모여 있는(수렴) 종목만 남깁니다.")
-        max_spread = st.slider("밀집 허용 범위 (%)", 0.5, 10.0, 3.0, 0.5, disabled=not cluster,
+        max_spread = st.slider("밀집 허용 범위 (%)", 0.5, 10.0, 3.0, 0.5, disabled=not cluster, key="scan_max_spread",
                                help="선택한 이평선 중 가장 높은 값과 낮은 값의 차이(%).")
-        ref_opt = st.selectbox("현재가 위치 기준선", ["사용 안 함"] + [f"{n}일선" for n in ma_periods])
+        reference_options = ["사용 안 함"] + [f"{n}일선" for n in ma_periods]
+        if st.session_state.get("scan_ref_opt", "사용 안 함") not in reference_options:
+            st.session_state.pop("scan_ref_opt", None)
+        ref_opt = st.selectbox("현재가 위치 기준선", reference_options, key="scan_ref_opt")
         ref_side = "any"
         if ref_opt != "사용 안 함":
-            ref_side = st.radio("현재가가", ["above", "below"], horizontal=True,
+            ref_side = st.radio("현재가가", ["above", "below"], horizontal=True, key="scan_ref_side",
                                 format_func=lambda s: f"{ref_opt} 위" if s == "above" else f"{ref_opt} 아래")
 
-if not market_opt and not (direct_run or st.session_state.get("direct_search")):
+with st.sidebar.expander("정배열 완성일 표시"):
+    show_alignment = st.checkbox("차트에 G 표시", value=True, key="show_chart_alignment")
+    chart_alignment_120 = st.checkbox("120일선까지 확인", value=True, key="chart_alignment120")
+
+st.session_state["chart_preferences"] = account_ui.saved_settings()
+
+if not market_opt and not (direct_run or st.session_state.get("direct_search") or st.session_state.get("account_view")):
     st.warning("시장을 하나 이상 선택하세요.")
     st.stop()
 
@@ -174,19 +207,25 @@ def return_to_results():
 
 
 if direct_run:
+    st.session_state.pop("account_view", None)
     st.session_state["direct_search"] = True
 if run or main_run or recent_run:
+    st.session_state.pop("account_view", None)
     st.session_state.pop("direct_search", None)
+if st.session_state.get("account_view"):
+    account_ui.render()
+    st.stop()
 if st.session_state.get("direct_search"):
     if "result" in st.session_state or "recent_view" in st.session_state:
         st.button("검색 결과로 돌아가기",
                   on_click=return_to_results, key="history_back")
     import stock_history
-    if getattr(stock_history, "GLOBAL_SEARCH_VERSION", None) != 3:
+    if getattr(stock_history, "GLOBAL_SEARCH_VERSION", None) != 5:
         import importlib
         importlib.reload(stock_history)
     markets = market_opt + (["KOSDAQ GLOBAL"] if "KOSDAQ" in market_opt else [])
-    stock_history.render(region, markets, params, ma, min_value, R["value_div"], recent_band)
+    stock_history.render(region, markets, params, ma, min_value, R["value_div"], recent_band,
+                         show_alignment=show_alignment, alignment_120=chart_alignment_120)
     st.stop()
 
 run = run or main_run
@@ -283,6 +322,10 @@ if "recent_view" in st.session_state:
                               line=dict(color="orange", width=1), row=1, col=1)
                 add_touch_markers(fig, [(prices.iloc[-size-1:-1], item["상단"], item["하단"])],
                                   params, bars.index)
+                if show_alignment:
+                    add_alignment_markers(fig, prices, bars.index,
+                                          [(prices.iloc[-size-1:-1], item["상단"], item["하단"])],
+                                          chart_alignment_120)
                 threshold = item["상단"]*(1+used_band/100) if direction=="상방" else item["하단"]*(1-used_band/100)
                 fig.add_hline(y=threshold, line_dash="dot", row=1, col=1)
                 fig.add_annotation(x=bars.index[-1], y=item["확정 종가"], text=f"{direction} 돌파",
@@ -385,14 +428,16 @@ with st.expander("고정 박스 관찰 · 상단 접근 / 하단 반등"):
     if getattr(indicator_module, "ALIGNMENT_RULE_VERSION", None) != "ordered-ma-first-day-v1":
         import importlib
         importlib.reload(indicator_module)
-    from indicators import ALIGNMENT_RULE_VERSION, indicators
-    alignment_120 = st.checkbox("120일선까지 배열 확인", value=True, key="watch_alignment120")
+    from indicators import ALIGNMENT_RULE_VERSION, indicators, alignment_series
+    alignment_120 = chart_alignment_120
     alignment_text = "5 > 20 > 60 > 120" if alignment_120 else "5 > 20 > 60"
     st.caption(f"정배열은 {alignment_text}일선 순서가 처음 성립한 날입니다. 역배열은 반대 순서입니다. "
                "값이 같으면 미충족이며, 전일과 비교할 자료가 부족하면 자료 부족으로 표시합니다.")
     tracking_sig = (box.KR_CLOSE_POLICY if st.session_state["region"] == "kr" else "us",st.session_state["region"], tuple(sorted(st.session_state["listing"]["Market"].unique())),
                  repr(p_used), repr(ma_used), st.session_state["min_value"], watch_band)
-    watch_sig = (ALIGNMENT_RULE_VERSION, alignment_120, tracking_sig)
+    signal_days = st.radio("정배열 완성일 조회", [1, 3, 5], horizontal=True,
+                           format_func=lambda n: "오늘" if n == 1 else f"최근 {n}관측 봉", key="alignment_lookback")
+    watch_sig = (ALIGNMENT_RULE_VERSION, alignment_120, signal_days, tracking_sig)
     st.caption("이평선 방향은 5봉 전 대비, Supertrend는 ATR 10·배수 3, 밴드는 20봉·표준편차 2배 기준입니다.")
     if st.button("후보 목록 조회"):
         old = st.session_state.get("watch_book", {})
@@ -416,9 +461,11 @@ with st.expander("고정 박스 관찰 · 상단 접근 / 하단 반등"):
             code = names.at[key, "Code"]
             lookup[code] = signal
             price = daily.Close.iloc[-1]
-            if bottom <= price <= top and signal["정배열"] == "오늘 완성":
+            series = alignment_series(daily, alignment_120).tail(signal_days)
+            completed = series.index[series["정배열 완성"]]
+            if bottom <= price <= top and len(completed):
                 gold.append({"종목명": names.at[key, "Name"], "종목코드": code,
-                             "신호일": daily.index[-1].date(), "종가": price, "상단": top,
+                             "신호일": completed[-1].date(), "종가": price, "상단": top,
                              "상단까지(%)": (top/price-1)*100, **signal})
         for record in highs + lows:
             record.update(lookup.get(record["종목코드"], {}))
@@ -426,7 +473,7 @@ with st.expander("고정 박스 관찰 · 상단 접근 / 하단 반등"):
                                               fetched=S["fetched_at"])
     saved = st.session_state.get("watch_book", {})
     if saved.get("sig") == watch_sig and saved.get("fetched") == S["fetched_at"]:
-        for label, records in (("상단 후보", saved["highs"]), ("하단 후보", saved["lows"]), ("박스 안 정배열 · 오늘 완성", saved.get("gold", []))):
+        for label, records in (("상단 후보", saved["highs"]), ("하단 후보", saved["lows"]), (f"박스 안 정배열 · {'오늘 완성' if signal_days == 1 else f'최근 {signal_days}봉 완성'}", saved.get("gold", []))):
             st.markdown(f"**{label} · {len(records)}종목**")
             if records:
                 st.dataframe(pd.DataFrame(records), hide_index=True)
@@ -503,6 +550,7 @@ if not rows:
 
 name_col, action_col = st.columns([3, 2])
 name_col.subheader(f"{row['종목명']} ({row['종목코드']})")
+account_ui.stock_actions(st.session_state["region"], row["Key"], row["종목코드"], row["종목명"])
 action_col.button("개별주·과거 박스 보기", key="open_scan_history",
                   on_click=open_stock_history, args=(row["Key"],))
 related_etfs.render(row["종목코드"], st.session_state["region"], "scan")
@@ -588,6 +636,10 @@ gaps = pd.date_range(df.index[0], df.index[-1]).difference(df.index)  # 주말·
 fig.update_xaxes(rangebreaks=[dict(values=gaps)])
 add_touch_markers(fig, [(full.loc[pd.Timestamp(row["시작일"]):], row["상단"], row["하단"])],
                   p_used, df.index)
+if show_alignment:
+    add_alignment_markers(fig, full, df.index,
+                          [(full.loc[pd.Timestamp(row["시작일"]):], row["상단"], row["하단"])],
+                          chart_alignment_120)
 fig.update_layout(
     title=f"{int(row['박스기간(일)'])}거래일 박스 · 폭 {row['박스폭(%)']:.1f}% (노란 영역)",
     xaxis_rangeslider_visible=False, height=560, margin=dict(l=10, r=10, t=50, b=10),
@@ -670,10 +722,7 @@ else:
             st.dataframe(evidence, hide_index=True)
     sim_cls = outcomes.classify(similar, age)
     s_sim = outcomes.summarize(sim_cls, horizon)
-    if s_sim["estimable"]:
-        base, basis_label = sim_cls, "비슷한 사례"
-    else:
-        base, basis_label = outcomes.classify(others, age), f"수집한 {len(pool)}종목 전체 사례"
+    base, basis_label = sim_cls, "비슷한 사례"
     summary = outcomes.summarize(base, horizon)
 
     if summary["estimable"]:
@@ -682,15 +731,24 @@ else:
         m1.metric(f"▲ 위로 돌파 ({cnt['상방']}건)", f"{pc['상방']:.0f}%")
         m2.metric(f"▼ 아래로 돌파 ({cnt['하방']}건)", f"{pc['하방']:.0f}%")
         m3.metric(f"■ 못 뚫음 ({cnt['미돌파']}건)", f"{pc['미돌파']:.0f}%")
-        note = ("" if basis_label == "비슷한 사례"
-                else f" · 비슷한 사례는 {s_sim['n']}건({s_sim['stocks']}종목)뿐이라 전체 사례로 계산")
-        st.caption(f"과거 {basis_label} **{summary['n']}건**({summary['stocks']}종목) 중 {horizon}일 안의 결과 · "
+        st.caption(f"과거 비슷한 사례 **{summary['n']}건**({summary['stocks']}종목) 중 {horizon}봉 안의 결과 · "
                    f"95% 범위 위로 {ci['상방'][0]:.0f}–{ci['상방'][1]:.0f}%, "
-                   f"아래로 {ci['하방'][0]:.0f}–{ci['하방'][1]:.0f}%{note}")
+                   f"아래로 {ci['하방'][0]:.0f}–{ci['하방'][1]:.0f}%")
     else:
         st.metric("결과", "추정 불가")
         st.caption(f"과거 사례가 {summary['n']}건({summary['stocks']}종목)뿐이라 비율을 내지 않습니다 "
                    f"(기준: {outcomes.MIN_N}건·{outcomes.MIN_STOCKS}종목 이상).")
+
+    with st.expander(f"참고 · 수집 대상 {len(pool)}종목 전체 사례"):
+        st.caption("동일 경과 시점의 수집 대상 전체 사례입니다. 선택 종목의 유사 사례 결과는 위 영역에서 확인합니다.")
+        reference = outcomes.classify(others, age)
+        reference_rows = []
+        for h in outcomes.HORIZONS:
+            r = outcomes.summarize(reference, h)
+            reference_rows.append({"기간(봉)": h, "사례": r["n"], "종목": r["stocks"],
+                                   **{label: f"{r['pct'][label]:.1f}%" if r["estimable"] else "추정 불가"
+                                      for label in ("상방", "하방", "미돌파")}})
+        st.dataframe(pd.DataFrame(reference_rows), hide_index=True)
 
     st.subheader("기간별 누적 돌파 비율")
     st.caption("같은 경과 시점부터 각 기간 안에 처음 돌파한 비율입니다. "
@@ -716,6 +774,14 @@ else:
     st.caption(f"괄호는 95% 범위. 과거에 관측된 비율이며 {row['종목명']}의 앞날을 맞히도록 검증된 확률은 아닙니다. "
                f"기준점: 탐지 후 {age}봉째까지 돌파하지 않은 시점부터.")
 
+import return_ui
+if target is not None:
+    return_cases, return_label = similar, "선택 종목의 유사 사례"
+else:
+    return_cases = cases[cases["Key"] == row["Key"]] if not cases.empty else cases
+    return_label = "선택 종목의 과거 사례"
+return_ui.render(return_cases, confirmed_hist, confirmed_date, return_label, "scan_returns")
+
 # ── 세부 정보(접어 둠) ──
 with st.expander("계산 방법과 한계"):
     st.markdown(f"""
@@ -724,7 +790,7 @@ with st.expander("계산 방법과 한계"):
 - **비율**: 분모는 기간 안에 결과를 판정할 수 있는 사례(위로+아래로+못 뚫음). 관측이 기간보다 짧고 돌파도 없던 사례는 '데이터 부족'으로 따로 셉니다.
 - **95% 범위**: 종목 단위로 다시 뽑아 계산했습니다. 같은 날 시장 전체가 함께 움직인 영향은 다 반영하지 못합니다.
 - **추정 불가**: 판정 가능 사례 {outcomes.MIN_N}건 미만이거나 종목 {outcomes.MIN_STOCKS}개 미만.
-- **비슷한 사례**: 탐지 당시 기간 ±{tol_days}봉, 박스 폭 ±{tol_width:g}%p, 위치 ±{tol_pos:g}%p. 부족하면 수집한 종목의 전체 사례로 계산하고 그렇게 표시합니다.
+- **비슷한 사례**: 탐지 당시 기간 ±{tol_days}봉, 박스 폭 ±{tol_width:g}%p, 위치 ±{tol_pos:g}%p. 표본이 부족하면 추정 불가로 표시하며, 수집한 전체 사례는 별도 참고 표로 제공합니다.
 - **데이터**: 약 250개 일봉(1년)과 현재 상장 종목만 사용해 상장폐지 종목이 빠집니다. 분할 반영 수정주가, 배당 미반영. 관측 봉수는 거래정지일을 세지 않습니다.
 - 규칙 버전: `{history_cases.rule_version('v2', band)}`
 """)

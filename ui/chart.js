@@ -16,6 +16,11 @@ export default function({parentElement, data}) {
             swatch.style.clipPath = item.symbol === 'triangle-down'
                 ? 'polygon(0 0,100% 0,50% 100%)' : 'polygon(50% 0,100% 100%,0 100%)';
         }
+        if (item.symbol === 'circle') {
+            swatch.style.width = '10px';
+            swatch.style.height = '10px';
+            swatch.style.borderRadius = '50%';
+        }
         label.append(swatch, document.createTextNode(item.name));
         legend.append(label);
     }

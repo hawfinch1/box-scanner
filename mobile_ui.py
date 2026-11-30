@@ -9,7 +9,7 @@ import streamlit as st
 import streamlit.components.v2 as components
 from plotly.offline import get_plotlyjs
 
-CHART_BOUNDS_VERSION = 5
+CHART_BOUNDS_VERSION = 6
 _ASSETS = Path(__file__).parent / "ui"
 
 
