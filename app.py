@@ -10,7 +10,7 @@ import box
 import history_cases
 import outcomes
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 4:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 5:
     import importlib
     import paper_market
     importlib.reload(paper_market)

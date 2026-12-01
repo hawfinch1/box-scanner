@@ -3,6 +3,7 @@ import datetime as dt
 import copy
 import math
 import uuid
+import hashlib
 from decimal import Decimal
 
 import pandas as pd
@@ -13,7 +14,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 4
+ACCOUNT_UI_VERSION = 5
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정"]
 
 def enter_account(symbol=None, section="계좌 현황"):
@@ -219,6 +220,29 @@ def open_history(symbol):
     st.session_state["direct_search"] = True
     st.session_state.pop("account_view", None)
     st.session_state["paper_leave_requested"] = True
+
+
+def render_positions_table(marks, positions, user_id):
+    # 선택 인덱스는 원본 행 기준임. 종목 순서/사용자가 바뀌면 선택을 초기화함.
+    identity = repr([(p["region"], p["symbol"]) for p in positions])
+    signature = hashlib.sha256(identity.encode()).hexdigest()[:16]
+    event = st.dataframe(pd.DataFrame(marks), hide_index=True,
+        key=f"paper_holdings_{user_id}_{signature}", on_select="rerun", selection_mode="single-row",
+        column_config={
+            "수익률(%)": st.column_config.NumberColumn(format="%+.2f%%"),
+            "평가손익(원)": st.column_config.NumberColumn(format="%,.0f"),
+            "평균 매입단가(원)": st.column_config.NumberColumn(format="%,.2f"),
+            "평가금액(원)": st.column_config.NumberColumn(format="%,.0f")})
+    selected = event.selection.rows
+    index = selected[0] if selected else None
+    holding = positions[index] if index is not None and 0 <= index < len(positions) else None
+    if holding:
+        st.caption(f"선택 종목 · {holding['name']} ({holding['code']})")
+    else:
+        st.caption("종목 행을 선택한 뒤 아래 버튼을 누르면 해당 종목의 차트와 과거 박스를 엽니다.")
+    st.button("선택 종목 차트·과거 박스 보기", key="paper_holding_chart",
+              disabled=holding is None, on_click=open_history,
+              args=(holding["symbol"] if holding else None,))
 
 
 def render_preferences(client, user_id):
@@ -452,11 +476,7 @@ def render():
             st.caption(f"대기 중 {pending_count}건 · 평가 시세 기준은 종목별 표에 표시 · 수수료·세금·슬리피지 0 가정")
             st.subheader("보유 종목 · 수익 현황")
             if marks:
-                st.dataframe(pd.DataFrame(marks), hide_index=True, column_config={
-                    "수익률(%)": st.column_config.NumberColumn(format="%+.2f%%"),
-                    "평가손익(원)": st.column_config.NumberColumn(format="%,.0f"),
-                    "평균 매입단가(원)": st.column_config.NumberColumn(format="%,.2f"),
-                    "평가금액(원)": st.column_config.NumberColumn(format="%,.0f")})
+                render_positions_table(marks, positions, user["id"])
             else:
                 st.info("보유 종목이 없습니다. 주문하기에서 종목·예상 금액을 확인하고 예약할 수 있습니다.")
             a, b = st.columns(2)
