@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {"build": "node build.mjs"},
+  "dependencies": {"@supabase/auth-js": "2.120.0"},
+  "devDependencies": {"esbuild": "0.28.2"}
+}

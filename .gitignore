@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 .claude/
+node_modules/
 
 .streamlit/secrets.toml
 .env

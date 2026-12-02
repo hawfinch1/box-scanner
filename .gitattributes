@@ -1,0 +1,2 @@
+# Generated SDK bundle contains intentional whitespace in JavaScript template literals.
+ui/auth_bridge.bundle.js -whitespace linguist-generated=true

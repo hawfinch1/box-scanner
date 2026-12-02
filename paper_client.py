@@ -7,6 +7,13 @@ import streamlit as st
 
 
 class AccountError(Exception):
+    def __init__(self, message, *, status=None, code=None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+class AuthRefreshPending(AccountError):
     pass
 
 
@@ -56,7 +63,7 @@ class AccountClient:
                         "email_not_confirmed": "이메일 인증을 완료한 뒤 로그인하세요.",
                         "refresh_token_not_found": "로그인 기한이 끝났습니다. 다시 로그인하세요."}
             message = messages.get(error.get("error_code")) or error.get("msg") or error.get("message") or "요청을 처리하지 못했습니다."
-            raise AccountError(str(message)[:250])
+            raise AccountError(str(message)[:250], status=response.status_code, code=error.get('error_code') or error.get('code'))
         return result
 
     def login(self, email, password):
@@ -72,6 +79,10 @@ class AccountClient:
     def token(self):
         if not self.auth:
             raise AccountError("로그인이 필요합니다.")
+        if self.auth.get('_browser_managed'):
+            if self.auth.get('expires_at', 0) <= time.time()+5:
+                raise AuthRefreshPending('로그인 인증을 자동 갱신 중입니다. 잠시 후 다시 시도하세요.')
+            return self.auth['access_token']
         if self.auth.get("expires_at", 0) < time.time() + 60:
             refreshed = self.request("POST", "/auth/v1/token", params={"grant_type": "refresh_token"},
                                      data={"refresh_token": self.auth["refresh_token"]})

@@ -10,9 +10,11 @@ import box
 import history_cases
 import outcomes
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 5:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 6:
     import importlib
     import paper_market
+    import paper_client
+    importlib.reload(paper_client)
     importlib.reload(paper_market)
     importlib.reload(account_ui)
 from touch_markers import add_touch_markers
@@ -34,6 +36,8 @@ if getattr(related_etfs, "ETF_LOOKUP_VERSION", None) != 1:
 
 st.set_page_config(page_title="박스권 스캐너", page_icon="📦", layout="wide")
 mobile_ui.setup_mobile_ui()
+import browser_auth
+browser_auth.sync()
 if "paper_restore_settings" in st.session_state:
     account_ui.restore_settings(st.session_state.pop("paper_restore_settings"))
     st.session_state["paper_current_settings"] = account_ui.saved_settings()

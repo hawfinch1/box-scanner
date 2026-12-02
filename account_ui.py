@@ -14,7 +14,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 5
+ACCOUNT_UI_VERSION = 6
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정"]
 
 def enter_account(symbol=None, section="계좌 현황"):
@@ -134,11 +134,15 @@ def login_form(client):
     with login, st.form("paper_login", clear_on_submit=True):
         email = st.text_input("이메일", key="paper_login_email")
         password = st.text_input("비밀번호", type="password", key="paper_login_password")
+        remember = st.checkbox("이 브라우저에서 30일 로그인 유지", value=True, key="paper_login_remember")
+        st.caption("공용 PC에서는 해제하세요. 해제하면 새로고침·접속 종료 후 다시 로그인합니다.")
         submit = st.form_submit_button("로그인")
     if submit:
         try:
             auth = client.login(email.strip(), password)
             st.session_state["paper_auth"] = auth
+            import browser_auth
+            browser_auth.queue_login(auth, remember)
             client.rpc("paper_ensure_account")
             preferences = client.rows("paper_preferences")
             # Sidebar widgets are already drawn. Restore settings on the next rerun.
@@ -424,6 +428,10 @@ def render():
         st.caption("최초 가상자금 10,000,000원 · 이메일 로그인 · 다음 거래일 시가 예약")
         return
     try:
+        import browser_auth
+        if browser_auth.logout_pending():
+            st.info("브라우저에 저장한 로그인 정보를 삭제하는 중입니다.")
+            return
         client = AccountClient(config, st.session_state.get("paper_auth"))
         if not client.auth:
             login_form(client)
@@ -432,12 +440,13 @@ def render():
         st.caption(f"로그인 계정 · {user['email']}")
         if st.button("로그아웃"):
             try:
-                client.request("POST", "/auth/v1/logout", token=client.token())
+                client.request("POST", "/auth/v1/logout", token=client.token(), params={"scope":"local"})
             except AccountError:
                 st.session_state["auth_notice"] = "이 브라우저에서 로그아웃했습니다. 서버의 세션 종료 응답은 확인하지 못했습니다."
             for key in list(st.session_state):
                 if key.startswith("paper_") or key in ("pending_favorite", "favorite_feedback"):
                     st.session_state.pop(key, None)
+            browser_auth.queue_logout()
             st.rerun()
         account = client.rpc("paper_ensure_account")
         if client.service_key:
