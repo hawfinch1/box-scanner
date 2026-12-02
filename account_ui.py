@@ -14,7 +14,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 6
+ACCOUNT_UI_VERSION = 7
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정"]
 
 def enter_account(symbol=None, section="계좌 현황"):
@@ -53,6 +53,12 @@ def saved_settings():
 
 
 def restore_settings(settings):
+    from search_presets import initial_settings
+    st.session_state["paper_condition_document"] = copy.deepcopy(settings) if isinstance(settings, dict) else {}
+    apply_settings(initial_settings(settings))
+
+
+def apply_settings(settings):
     clean = copy.deepcopy(SETTING_DEFAULTS)
     if not isinstance(settings, dict):
         settings = {}
@@ -264,7 +270,8 @@ def render_preferences(client, user_id):
                                params={"region": f"eq.{item['region']}", "symbol": f"eq.{item['symbol']}"})
                 st.rerun()
         if st.button("현재 차트 설정 저장"):
-            client.save_settings(user_id, st.session_state.get("paper_current_settings", saved_settings()))
+            from preset_ui import save_current
+            save_current(client, user_id, st.session_state.get("paper_current_settings", saved_settings()))
             st.success("검색 조건·표시 기간·이평선 설정을 계정에 저장했습니다.")
 
 

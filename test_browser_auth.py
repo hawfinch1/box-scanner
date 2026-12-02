@@ -34,6 +34,7 @@ class BrowserAuthTests(unittest.TestCase):
 
     def test_logout_clears_user_state_and_command_on_browser_ack(self):
         state={'paper_auth':{'user':{'id':'a'}},'paper_section':'계좌 현황','paper_holdings_a':'selection',
+               'paper_condition_document':{'private':'user-a-presets'},'paper_condition_choice':'user-a-choice',
                'browser_auth_command':{'id':'out','action':'logout'}}
         with patch.object(browser_auth.st,'session_state',state):
             self.assertTrue(browser_auth.process_event({'id':'done','status':'signed_out','command_id':'out'},self.config))

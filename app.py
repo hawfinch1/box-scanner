@@ -10,7 +10,7 @@ import box
 import history_cases
 import outcomes
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 6:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 7:
     import importlib
     import paper_market
     import paper_client
@@ -40,6 +40,9 @@ import browser_auth
 browser_auth.sync()
 if "paper_restore_settings" in st.session_state:
     account_ui.restore_settings(st.session_state.pop("paper_restore_settings"))
+    st.session_state["paper_current_settings"] = account_ui.saved_settings()
+if "paper_apply_condition" in st.session_state:
+    account_ui.apply_settings(st.session_state.pop("paper_apply_condition"))
     st.session_state["paper_current_settings"] = account_ui.saved_settings()
 
 KST = ZoneInfo("Asia/Seoul")  # 배포 서버는 UTC라 한국 시간으로 표시
@@ -120,6 +123,8 @@ with st.sidebar:
                   args=(None, "주문·체결내역"))
         st.divider()
     st.header("검색 조건")
+    import preset_ui
+    preset_ui.render()
     region = st.radio("지역", list(REGIONS), format_func=lambda k: REGIONS[k]["label"], horizontal=True, key="scan_region")
     R = REGIONS[region]
     if region == "kr":
