@@ -1,0 +1,301 @@
+"""Run one worker per deployment: python auto_worker.py (same Secrets as Streamlit)."""
+import datetime as dt
+import logging
+import json
+import sqlite3
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from decimal import Decimal
+from functools import lru_cache
+from threading import Lock, Thread
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import requests
+from exchange_calendars import get_calendar
+
+import auto_strategy as rules
+import box
+from paper_client import AccountClient, configuration
+from paper_intraday import parse_quote
+from paper_market import exchange_rate, confirmed_prices
+
+NY = ZoneInfo('America/New_York')
+CAL = get_calendar('XNYS')
+LOG = logging.getLogger('nasdaq')
+fx_for = lru_cache(maxsize=5)(exchange_rate)
+
+
+def shares(row):
+    try:
+        n = int(str(row.get('accumulatedTradingVolume', '')).replace(',', ''))
+        return n if n >= 0 else None
+    except ValueError:
+        return None
+
+
+def bulk_quotes(symbols, closing=None):
+    def fetch(batch):
+        response = requests.get('https://polling.finance.naver.com/api/realtime/worldstock/stock/'
+                                + ','.join(batch), timeout=8)
+        response.raise_for_status()
+        return response.json()['datas']
+    result = {}
+    keys = sorted(symbols)
+    with ThreadPoolExecutor(8) as pool:
+        futures = [pool.submit(fetch, keys[i:i+20]) for i in range(0,len(keys),20)]
+        for future in futures:
+            try:
+                rows = future.result()
+            except (requests.RequestException, ValueError, KeyError):
+                continue
+            for row in rows:
+                symbol = row.get('reutersCode')
+                try:
+                    q = parse_quote(row, 'us', symbol)
+                    at_close = (closing is not None and pd.Timestamp(q['observed_at']) == closing
+                                and q['delay_minutes']==0 and row.get('tradableStatus')=='tradable'
+                                and row.get('tradeStopType',{}).get('name')=='TRADING')
+                    if symbol in symbols and (at_close if closing is not None else q['eligible']):
+                        q['volume'] = shares(row)
+                        result[symbol] = q
+                except (ValueError, KeyError, ArithmeticError):
+                    continue
+    return result
+
+
+class Scanner:
+    def __init__(self):
+        self.lock = Lock()
+        self.day = None
+        self.frames = {}
+        self.names = {}
+        self.watch = {}
+        self.stats = {}
+        self.state_path = Path(__file__).with_name('.auto-watch.sqlite3')
+
+    def prepare(self, day):
+        if self.day != day:
+            listing = box.list_nasdaq().set_index('Key')
+            raw = box.fetch_many(list(listing.index), 250, box.fetch_us)
+            prior = CAL.previous_session(pd.Timestamp(day)).date()
+            frames = {}
+            for key, df in raw.items():
+                old = df.loc[df.index.date < day]
+                if len(old) >= 120 and old.index[-1].date() == prior:
+                    frames[key] = old
+            if not frames:
+                raise RuntimeError(f'No confirmed histories for {prior}')
+            with self.lock:
+                self.day, self.frames = day, frames
+                self.names, self.watch = listing.to_dict('index'), {}
+                with closing(sqlite3.connect(self.state_path)) as db, db:
+                    db.execute('create table if not exists boxes(day text,symbol text,params text,primary key(day,symbol))')
+                    db.execute('delete from boxes where day<>?',(str(day),))
+                    for symbol, raw_params in db.execute('select symbol,params from boxes where day=?',(str(day),)):
+                        lo, hi, flags = json.loads(raw_params)
+                        if symbol in frames:
+                            self.watch[symbol] = Decimal(lo), Decimal(hi), flags
+            LOG.info('prepared universe=%d histories=%d', len(self.names), len(frames))
+
+    def scan(self, day):
+        started = time.monotonic()
+        self.prepare(day)
+        quotes = bulk_quotes(set(self.names))
+        found = {}
+        for key, q in quotes.items():
+            frame = self.frames.get(key)
+            if frame is None:
+                continue
+            bounds = rules.candidate(frame, day, float(q['price']), q['volume'])
+            if bounds:
+                if key not in self.watch:
+                    lo, hi = bounds
+                    found[key] = Decimal(str(lo)), Decimal(str(hi)), rules.trends(frame)
+                else:
+                    found[key] = self.watch[key]
+        with self.lock:
+            # Keep the first qualifying box for today's signal surveillance.
+            with closing(sqlite3.connect(self.state_path)) as db, db:
+                for key, value in found.items():
+                    if key not in self.watch:
+                        lo, hi, flags = value
+                        db.execute('insert or ignore into boxes values(?,?,?)',
+                                   (str(day),key,json.dumps([str(lo),str(hi),flags])))
+                        self.watch[key] = value
+            self.stats = dict(scan_at=pd.Timestamp.now(tz='UTC').isoformat(),universe=len(self.names),
+                              fresh=len(quotes),candidates=len(found),elapsed=round(time.monotonic()-started,2),
+                              candidate_rows=[
+                                  {'code': self.names[symbol]['Code'], 'name': self.names[symbol]['Name'],
+                                   'price': float(quotes[symbol]['price']), 'lower': float(lo), 'upper': float(hi),
+                                   'upper_ready': bool(flags[0]), 'lower_ready': bool(flags[1])}
+                                  for symbol, (lo, hi, flags) in sorted(found.items())
+                              ])
+        LOG.info('scan universe=%d histories=%d fresh=%d candidates=%d watched=%d',
+                 len(self.names),len(self.frames),len(quotes),len(found),len(self.watch))
+
+    def run(self):
+        while True:
+            start = time.monotonic()
+            try:
+                now = pd.Timestamp.now(tz=NY)
+                if CAL.is_open_on_minute(now.floor('min')):
+                    self.scan(now.date())
+                elif self.day != now.date() and CAL.is_session(now.date()):
+                    opens = CAL.session_open(now.date())
+                    if opens-pd.Timedelta(minutes=30) <= now < opens:
+                        self.prepare(now.date())
+            except Exception:
+                LOG.exception('scan failed')
+            elapsed = time.monotonic()-start
+            if elapsed > 60:
+                LOG.warning('scan overrun %.1fs', elapsed)
+            time.sleep(max(1,60-elapsed))
+
+
+def final_volume_failed(lot, frame, today):
+    if not lot['extended'] or frame is None:
+        return False
+    volumes = frame.Volume
+    bought = pd.Timestamp(lot['bought'])
+    if bought not in volumes:
+        return False
+    dates = CAL.sessions_in_range(lot['extended_day'],today)
+    for session in dates[1:-1]:
+        prev = CAL.previous_session(session)
+        if session in volumes and prev in volumes and volumes[session] <= volumes[prev] and (
+                int(volumes[session])*10 < int(volumes[bought])*7):
+            return True
+    return False
+
+
+@lru_cache(maxsize=1024)
+def closed_mark(region,symbol,day):
+    frame = confirmed_prices(region,symbol)
+    return float(frame.Close.iloc[-1])
+
+
+def watch_tick(client, scanner, previous):
+    now = pd.Timestamp.now(tz=NY)
+    today = now.date()
+    if not CAL.is_session(pd.Timestamp(today)):
+        previous.clear()
+        return
+    close = CAL.session_close(pd.Timestamp(today))
+    closing = close if close <= now < close+pd.Timedelta(seconds=175) else None
+    if closing is None and not CAL.is_open_on_minute(now.floor('min')):
+        previous.clear()
+        return
+    configs = client.rows('paper_auto_config',service=True)
+    lots = client.rows('paper_auto_lots',params={'closed':'is.null'},service=True)
+    if not any(c['enabled'] for c in configs) and not lots:
+        return
+    with scanner.lock:
+        valid = scanner.day == today
+        watch = scanner.watch.copy() if valid else {}
+        names = scanner.names
+        frames = scanner.frames if valid else {}
+    if closing is not None:
+        watch = {}
+        lots = [l for l in lots if len(CAL.sessions_in_range(l['bought'],today))>=20]
+    quotes = bulk_quotes(set(watch) | {l['symbol'] for l in lots}, closing)
+    if not quotes:
+        return
+    fx, fx_day = fx_for(today-dt.timedelta(days=1))
+    marks = {'us:'+k:str(q['price']*fx) for k,q in quotes.items()}
+
+    def trade(uid, symbol, strategy, side, why, lot=None):
+        q = quotes[symbol]
+        ident = uuid.uuid5(uuid.NAMESPACE_URL,'|'.join([uid,symbol,strategy,side,q['observed_at']]))
+        lo,hi = (lot['lo'],lot['hi']) if lot else watch[symbol][:2]
+        name = names.get(symbol,{})
+        payload = dict(user=uid,order=str(ident),symbol=symbol,code=name.get('Code',symbol.split('.')[0]),
+                       name=name.get('Name',symbol),strategy=strategy,side=side,price=str(q['price']),
+                       at=q['observed_at'],fx=str(fx),fx_day=str(fx_day),lo=str(lo),hi=str(hi),
+                       lot=lot['id'] if lot else None,reason=why,closing=closing is not None,
+                       marks=marks if side=='buy' else {})
+        client.rpc('paper_auto_trade',{'p':payload},service=True)
+
+    occupied = {(l['user_id'],l['symbol'],l['strategy']) for l in lots}
+    for lot in lots:
+        sym = lot['symbol']
+        q = quotes.get(sym)
+        if not q:
+            continue
+        frame = frames.get(sym)
+        sessions = len(CAL.sessions_in_range(lot['bought'],today))
+        close = CAL.session_close(pd.Timestamp(today))
+        due = sessions>20 or (sessions==20 and now >= close)
+        previous_volume = int(frame.Volume.iloc[-1]) if frame is not None else None
+        why = rules.decision(lot,q['price'],q['volume'],previous_volume,
+                             final_volume_failed(lot,frame,today),due)
+        if why=='익절 보류':
+            client.request('PATCH','/rest/v1/paper_auto_lots',params={'id':'eq.'+lot['id'],'extended':'eq.false'},
+                           data={'extended':True,'extended_day':str(today)},service=True)
+        elif why:
+            trade(lot['user_id'],sym,lot['strategy'],'sell',why,lot)
+    for config in configs:
+        if not config['enabled']:
+            continue
+        uid = config['user_id']
+        for key in list(previous):
+            if key[0]==uid and key[1]!=config['changed_at']:
+                del previous[key]
+        marked = False
+        for sym,(lo,hi,flags) in watch.items():
+            q = quotes.get(sym)
+            if not q or pd.Timestamp(q['observed_at']) <= pd.Timestamp(config['changed_at']):
+                continue
+            key = (uid,config['changed_at'],sym,today)
+            before = previous.get(key)
+            if before and q['observed_at'] <= before[0]:
+                continue
+            rebound_allowed = before[2] if before else True
+            if q['price'] <= lo:
+                rebound_allowed = False
+            elif q['price'] > lo*Decimal('1.005'):
+                rebound_allowed = True
+            if before:
+                for strategy in rules.entries(before[1],q['price'],lo,hi,flags):
+                    if strategy=='하단 반등' and not before[2]:
+                        continue
+                    if (uid,sym,strategy) in occupied:
+                        continue
+                    if not marked:
+                        for pos in client.rows('paper_positions',params={'user_id':'eq.'+uid},service=True):
+                            region, symbol = pos['region'],pos['symbol']
+                            mark_key = region+':'+symbol
+                            if mark_key not in marks:
+                                marks[mark_key] = str(Decimal(str(closed_mark(region,symbol,today))) *
+                                                      (fx if region=='us' else 1))
+                        marked = True
+                    trade(uid,sym,strategy,'buy',strategy+' 매수')
+            previous[key] = (q['observed_at'],q['price'],rebound_allowed)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    client = AccountClient(configuration())
+    scanner = Scanner()
+    Thread(target=scanner.run,daemon=True).start()
+    previous = {}
+    heartbeat = 0
+    while True:
+        try:
+            watch_tick(client,scanner,previous)
+            if time.monotonic()-heartbeat >= 30:
+                with scanner.lock:
+                    status = dict(scanner.stats, id=1, updated=pd.Timestamp.now(tz='UTC').isoformat())
+                client.request('POST','/rest/v1/paper_auto_status',data=status,service=True,
+                               prefer='resolution=merge-duplicates,return=minimal')
+                heartbeat = time.monotonic()
+        except Exception:
+            LOG.exception('monitor failed')
+        time.sleep(5)
+
+
+if __name__=='__main__':
+    main()

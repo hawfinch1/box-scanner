@@ -14,8 +14,8 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 7
-ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정"]
+ACCOUNT_UI_VERSION = 8
+ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황"):
     st.session_state["paper_current_settings"] = saved_settings()
@@ -502,9 +502,53 @@ def render():
             render_order_form(client, account, positions, live_enabled)
         elif section == "주문·체결내역":
             render_orders(client, orders)
+        elif section == "전체 스캔 자동매매":
+            configs = client.rows("paper_auto_config")
+            cfg = configs[0] if configs else {}
+            render_auto_scan(client)
+            st.write("나스닥 전체 · 1분 스캔 · 최소 30일 / 최대 120일 · 폭 15% 이하 · 양쪽 3회 터치")
+            st.caption("거래대금 500만 달러 이상 · 상단 돌파 / 하단 접근 / 하단 반등 · 1회 50만 원 · 현금 30% 유지")
+            st.write("신규 진입 설정: " + ("활성" if cfg.get("enabled") else "꺼짐"))
+            target = st.radio("상단 돌파 1차 익절률(%)", [3.0, 3.5], index=int(cfg.get("target")==3.5), horizontal=True)
+            st.caption("시작하면 백그라운드 작업기가 정규장에 세 전략을 감시합니다. 중지하면 기존 보유분의 매도 감시는 계속됩니다.")
+            if st.button("신규 진입 중지" if cfg.get("enabled") else "전체 후보 가상 자동매매 시작"):
+                client.rpc("paper_auto_enable", {"p_enabled":not cfg.get("enabled", False), "p_target":target})
+                st.rerun()
+            lots = client.rows("paper_auto_lots",params={"closed":"is.null","select":"symbol,strategy,entry,qty,bought,lo,hi,extended"})
+            if lots:
+                st.dataframe(lots, hide_index=True)
+            else:
+                st.caption("자동매매 보유분 없음")
         else:
             render_preferences(client, user["id"])
         st.caption("분할·배당·합병에 따른 보유 수량과 현금 자동 조정은 추후 반영합니다.")
         render_admin(client)
     except (AccountError, ValueError, KeyError) as exc:
         st.error(str(exc))
+
+
+@st.fragment(run_every="30s")
+def render_auto_scan(client):
+    try:
+        status = client.rows("paper_auto_status")
+    except AccountError as exc:
+        st.warning(str(exc))
+        return
+    now = pd.Timestamp.now(tz="UTC")
+    row = status[0] if status else {}
+    if not row or now-pd.Timestamp(row["updated"]) > pd.Timedelta(minutes=2):
+        st.warning("작업기 연결 대기 · 신규 신호와 체결 감시 상태를 확인하세요.")
+    if not row.get("scan_at"):
+        if row:
+            st.caption("정규장 전체 스캔 대기")
+        return
+    scan_at = pd.Timestamp(row["scan_at"]).tz_convert("Asia/Seoul")
+    st.caption(f"최근 스캔 {scan_at:%Y-%m-%d %H:%M:%S} KST · 최신 시세 {row['fresh']}/{row['universe']}종목 · 후보 {row['candidates']} · {row['elapsed']}초")
+    candidates = row.get("candidate_rows") or []
+    if candidates:
+        with st.expander("최근 스캔 후보 보기"):
+            st.dataframe(pd.DataFrame(candidates).rename(columns={
+                "code": "종목코드", "name": "종목명", "price": "관측가 ($)",
+                "lower": "고정 하단 ($)", "upper": "고정 상단 ($)",
+                "upper_ready": "상단 전략 지표 충족", "lower_ready": "하단 전략 지표 충족",
+            }), hide_index=True)

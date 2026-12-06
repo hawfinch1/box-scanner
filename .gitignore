@@ -6,5 +6,6 @@ node_modules/
 
 .streamlit/secrets.toml
 .env
+.auto-watch.sqlite3*
 .env.*
 !.env.example

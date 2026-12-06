@@ -126,5 +126,21 @@ await db.query("update public.paper_orders set placed_at='2026-11-30T04:59:00Z' 
 await role("service_role");
 assert.equal((await rpc("paper_fill_order",[liveSell,1199,...liveFill.slice(2)])).status,"pending");
 assert.equal((await rpc("paper_fill_order",[liveSell,1201,...liveFill.slice(2)])).status,"filled");
+await db.exec("reset role");
+await db.exec(await fs.readFile(new URL("../sql/003_auto_paper.sql", import.meta.url), "utf8"));
+const installed = (await db.query("select pg_get_functiondef('public.paper_fill_order(uuid,numeric,numeric,date,date,timestamptz)'::regprocedure) as src")).rows[0].src;
+await db.exec(installed.replaceAll("clock_timestamp()", "'2026-11-30T15:00:00Z'::timestamptz"));
+await role("authenticated", b);
+await rpc("paper_auto_enable",[true,3]);
+await db.exec("reset role");
+await db.query("update public.paper_auto_config set changed_at='2026-11-29' where user_id=$1",[b]);
+await role("service_role");
+const auto = {user:b,order:crypto.randomUUID(),symbol:"TEST.O",code:"TEST",name:"Test",strategy:"상단 돌파",
+ side:"buy",price:"10",fx:"1000",fx_day:"2026-11-27",at:"2026-11-30T15:00:00Z",lo:8,hi:9,reason:"entry",marks:{}};
+await rpc("paper_auto_trade",[auto]);
+await rpc("paper_auto_trade",[auto]);
+assert.equal(Number((await db.query("select qty from public.paper_auto_lots where id=$1",[auto.order])).rows[0].qty),50);
+await rpc("paper_auto_trade",[{...auto,lot:auto.order,order:crypto.randomUUID(),side:"sell",reason:"exit"}]);
+assert.equal((await db.query("select id from public.paper_auto_lots where closed is null")).rows.length,0);
 await db.close();
 console.log("PostgreSQL checks passed: seed once, replay-safe orders/fills, RLS, permissions, rejection, cancellation, admin adjustment.");

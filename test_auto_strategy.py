@@ -1,0 +1,99 @@
+from decimal import Decimal as D
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+import pandas as pd
+import auto_strategy as r
+import auto_worker as w
+
+
+class StrategyRules(unittest.TestCase):
+    def test_confirmed_day_and_live_append(self):
+        history=pd.DataFrame({'Close':[100.]*121,'Volume':[90000]*121},index=pd.bdate_range('2026-01-01',periods=121))
+        day=history.index[-1]+pd.Timedelta(days=1)
+        with patch.object(r.box,'detect_box',return_value={'avg_value':5000000,'lower':98,'upper':102}) as detect:
+            self.assertEqual(r.candidate(history,day,101.,100), (98,102))
+            self.assertEqual(detect.call_args.args[0].Close.iloc[-1],101.)
+            self.assertTrue((history.Close==100.).all())
+
+    def test_daily_volume_after_extension(self):
+        frame=pd.DataFrame({'Volume':[100,300,100,70,69]},index=pd.bdate_range('2026-11-30',periods=5))
+        lot={'extended':True,'extended_day':'2026-12-01','bought':'2026-11-30'}
+        self.assertFalse(w.final_volume_failed(lot,frame,'2026-12-04'))
+        self.assertTrue(w.final_volume_failed(lot,frame,'2026-12-07'))
+
+    def entry(self, before, now):
+        return list(r.entries(D(before),D(now),D('100'),D('110'),(True,True)))
+
+    def test_crossings(self):
+        self.assertEqual(self.entry('112.19','112.20'),['상단 돌파'])
+        self.assertEqual(self.entry('101','100.5'),['하단 접근'])
+        self.assertEqual(self.entry('100.1','100.5'),['하단 반등'])
+        self.assertEqual(self.entry('100.5','100.51'),['하단 반등'])
+        self.assertFalse(self.entry('100.5','100.5'))
+        self.assertFalse(self.entry('101','100'))
+        self.assertFalse(self.entry('100','100.5'))
+
+    def test_volume_and_price_priority(self):
+        lot = dict(strategy='상단 돌파',entry=100,target=3,hi=98,extended=False)
+        def action(px,vol,failed=False,due=False):
+            return r.decision(lot,D(px),vol,100,failed,due)
+        self.assertEqual(action('103',250),'익절 보류')
+        self.assertEqual(action('103',249),'1차 익절')
+        lot['extended']=True
+        self.assertIsNone(action('103',0))
+        self.assertEqual(action('102.99',1000),'3% 수익 방어')
+        self.assertEqual(action('110',1000),'10% 익절')
+        self.assertEqual(action('104',1,True),'거래량 유지 실패')
+        self.assertEqual(action('104',1,False,True),'20거래일 만기')
+
+    def test_worker_scanned_symbol_crosses_then_exits(self):
+        client = Mock()
+        day = pd.Timestamp('2026-12-07').date()
+        clock = pd.Timestamp('2026-12-07 10:00', tz=w.NY)
+        symbol = 'AAPL.O'
+        scanner = w.Scanner()
+        listing = pd.DataFrame([{'Key': symbol, 'Code': 'AAPL', 'Name': 'Apple'}])
+        history = pd.DataFrame({'Volume': [400]*120}, index=pd.bdate_range(end='2026-12-04', periods=120))
+        first_quote = {symbol: {'price': D('112.19'), 'volume': 1000}}
+        with TemporaryDirectory() as directory:
+            scanner.state_path = Path(directory) / 'watch.sqlite3'
+            with patch.object(w.box, 'list_nasdaq', return_value=listing), \
+                    patch.object(w.box, 'fetch_many', return_value={symbol: history}), \
+                    patch.object(w, 'bulk_quotes', return_value=first_quote), \
+                    patch.object(r, 'candidate', return_value=(100, 110)), \
+                    patch.object(r, 'trends', return_value=(True, True)):
+                scanner.scan(day)
+                self.assertEqual(scanner.stats['candidate_rows'][0]['code'], 'AAPL')
+        cfg = {'enabled': True, 'changed_at': (clock-pd.Timedelta(minutes=10)).isoformat(),
+               'user_id': 'user-1'}
+        records = {'paper_auto_config': [cfg], 'paper_auto_lots': [], 'paper_positions': []}
+        client.rows.side_effect = lambda table, **kwargs: records[table]
+        previous = {}
+
+        def tick(price, minute):
+            now = clock + pd.Timedelta(minutes=minute)
+            feed = {symbol: {'price': D(price), 'volume': 1000, 'observed_at': now.isoformat()}}
+            with patch.object(w.pd.Timestamp, 'now', return_value=now), \
+                    patch.object(w, 'bulk_quotes', return_value=feed), \
+                    patch.object(w, 'fx_for', return_value=(D('1400'), day)):
+                w.watch_tick(client, scanner, previous)
+
+        tick('112.19', 0)
+        client.rpc.assert_not_called()
+        tick('112.20', 1)
+        buy = client.rpc.call_args.args[1]['p']
+        self.assertEqual((buy['symbol'], buy['side'], buy['strategy'], buy['hi']),
+                         (symbol, 'buy', '상단 돌파', '110'))
+        tick('112.20', 1)
+        self.assertEqual(client.rpc.call_count, 1)
+        records['paper_auto_lots'] = [{
+            'user_id': 'user-1', 'symbol': symbol, 'id': buy['order'], 'strategy': '상단 돌파',
+            'bought': str(day), 'lo': 100, 'hi': 110, 'entry': 112.20, 'extended': False, 'target': 3,
+        }]
+        cfg['enabled'] = False
+        tick('109.99', 2)
+        sell = client.rpc.call_args.args[1]['p']
+        self.assertEqual((sell['side'], sell['lot'], sell['reason']),
+                         ('sell', buy['order'], '박스 재진입'))
