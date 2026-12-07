@@ -15,7 +15,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 9
+ACCOUNT_UI_VERSION = 10
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황"):
@@ -348,8 +348,8 @@ def render_order_form(client, account, positions, live_enabled=True):
         submit = st.form_submit_button("매수 주문" if side == "buy" else "매도 주문",
                                        disabled=not client.service_key or quote is None or unavailable_sell or closed_market
                                        or (kind != "next_open" and not live_enabled))
-    st.caption("가상계좌 화면이 열려 있는 동안 20초마다 대기 주문을 확인합니다. 화면을 닫으면 장중 체결 감시도 중단됩니다. "
-               "확인 사이에 지나간 가격은 소급 체결하지 않습니다. 현금·수량은 예약으로 묶지 않으며 체결 시 부족하면 거절합니다. 비용은 0 가정입니다.")
+    st.caption("수동 주문은 ‘수동 주문 체결 확인’을 누를 때 처리합니다. 장중 주문은 확인 당시의 최신 시세로 판단합니다. "
+               "현금·수량은 예약으로 묶지 않으며 체결 시 부족하면 거절합니다. 비용은 0 가정입니다.")
     st.caption("미국 종목은 체결일 전 공시 환율로 원화 환산합니다. 환율 기준일은 거래내역에 남습니다.")
     if st.button("새 주문 시작"):
         st.session_state.pop("paper_order_request", None)
@@ -370,7 +370,7 @@ def render_order_form(client, account, positions, live_enabled=True):
         if kind == "next_open":
             message = f"{next_order_date(order)} 시가 예정"
         else:
-            message = "최신 장중 시세에서 가격 조건 확인 중 · 미충족 시 대기"
+            message = "수동 주문 체결 확인 버튼으로 장중 가격 조건 확인"
         st.session_state["paper_notice"] = f"주문 접수: {message} · 주문번호 {order['id']}"
         st.rerun()
     st.caption("같은 내용으로 다시 누르면 동일 주문을 확인합니다. 추가 주문은 새 주문 시작을 누르세요.")
@@ -421,7 +421,6 @@ def render_admin(client):
             st.rerun()
 
 
-@st.fragment(run_every="20s")
 def render():
     if st.session_state.pop("paper_leave_requested", False):
         st.rerun(scope="app")
@@ -456,22 +455,39 @@ def render():
                     st.session_state.pop(key, None)
             browser_auth.queue_logout()
             st.rerun()
-        account = client.rpc("paper_ensure_account")
-        if client.service_key:
-            with st.spinner("확정 시가로 예약 주문 확인 중…"):
-                errors = sync_orders(client, user["id"])
-                if errors:
-                    st.warning(" / ".join(errors[:5]))
-            account = client.rpc("paper_ensure_account")
-        else:
-            st.warning("서버 체결 설정이 준비되면 가상 주문을 사용할 수 있습니다.")
-        positions = client.rows("paper_positions")
-        orders = client.rows("paper_orders", params={"order": "placed_at.desc", "limit": "200"})
-        try:
-            live_enabled = client.rpc("paper_trading_version") == "intraday-v1"
-        except AccountError:
-            live_enabled = False
         section = st.radio("가상계좌 메뉴", ACCOUNT_SECTIONS, horizontal=True, key="paper_section")
+        if section == "전체 스캔 자동매매":
+            render_auto_settings(client)
+        elif section == "관심종목·설정":
+            render_preferences(client, user["id"])
+        else:
+            render_manual_account(client, user["id"], section)
+        st.caption("분할·배당·합병에 따른 보유 수량과 현금 자동 조정은 추후 반영합니다.")
+        render_admin(client)
+    except (AccountError, ValueError, KeyError) as exc:
+        st.error(str(exc))
+
+
+def render_manual_account(client, user_id, section):
+    if not client.service_key:
+        st.warning("서버 체결 설정이 준비되면 가상 주문을 사용할 수 있습니다.")
+    elif st.button("수동 주문 체결 확인", key="paper_check_manual_orders"):
+        try:
+            with st.spinner("수동 주문의 체결 조건 확인 중…"):
+                errors = sync_orders(client, user_id)
+            if errors:
+                st.warning(" / ".join(errors[:5]))
+            else:
+                st.info("대기 주문을 확인했습니다. 체결 결과는 주문·체결내역에서 볼 수 있습니다.")
+        except (AccountError, ValueError, KeyError) as exc:
+            st.warning(f"수동 주문 체결 확인 실패 · {exc}")
+    try:
+        if section == "주문·체결내역":
+            orders = client.rows("paper_orders", params={"order": "placed_at.desc", "limit": "200"})
+            render_orders(client, orders)
+            return
+        account = client.rpc("paper_ensure_account")
+        positions = client.rows("paper_positions")
         if section == "계좌 현황":
             marks, complete = valuation(positions)
             cash = float(account["cash_krw"])
@@ -489,38 +505,40 @@ def render():
             b.metric("보유 종목 평가손익", f"{sum(r.get('평가손익(원)',0) for r in marks):+,.0f}원" if complete else "시세 확인 필요")
             c.metric("매도 실현손익", f"{realized:+,.0f}원")
             st.caption("평가손익: 보유 중인 종목의 현재 평가 차익 · 실현손익: 매도 체결로 확정된 차익 · 최초 자금 10,000,000원, 관리자 입출금은 원금에 반영")
-            pending_count = sum(o["status"] == "pending" for o in orders)
+            pending = client.rows("paper_orders", params={"status": "eq.pending", "select": "id"})
+            pending_count = len(pending)
             st.caption(f"대기 중 {pending_count}건 · 평가 시세 기준은 종목별 표에 표시 · 수수료·세금·슬리피지 0 가정")
             st.subheader("보유 종목 · 수익 현황")
             if marks:
-                render_positions_table(marks, positions, user["id"])
+                render_positions_table(marks, positions, user_id)
             else:
                 st.info("보유 종목이 없습니다. 주문하기에서 종목·예상 금액을 확인하고 예약할 수 있습니다.")
             a, b = st.columns(2)
             a.button("종목 주문하기", on_click=enter_account, args=(None, "주문하기"))
             b.button("주문·체결내역 보기", on_click=enter_account, args=(None, "주문·체결내역"))
         elif section == "주문하기":
+            try:
+                live_enabled = client.rpc("paper_trading_version") == "intraday-v1"
+            except AccountError:
+                live_enabled = False
             render_order_form(client, account, positions, live_enabled)
-        elif section == "주문·체결내역":
-            render_orders(client, orders)
-        elif section == "전체 스캔 자동매매":
-            configs = client.rows("paper_auto_config")
-            cfg = configs[0] if configs else {}
-            st.write("나스닥 전체 · 1분 스캔 · 최소 30일 / 최대 120일 · 폭 15% 이하 · 양쪽 3회 터치")
-            st.caption("거래대금 500만 달러 이상 · 상단 돌파 / 하단 접근 / 하단 반등 · 1회 50만 원 · 현금 30% 유지")
-            st.write("신규 진입 설정: " + ("활성" if cfg.get("enabled") else "꺼짐"))
-            target = st.radio("상단 돌파 1차 익절률(%)", [3.0, 3.5], index=int(cfg.get("target")==3.5), horizontal=True)
-            st.caption("시작하면 백그라운드 작업기가 정규장에 세 전략을 감시합니다. 중지하면 기존 보유분의 매도 감시는 계속됩니다.")
-            if st.button("신규 진입 중지" if cfg.get("enabled") else "전체 후보 가상 자동매매 시작"):
-                client.rpc("paper_auto_enable", {"p_enabled":not cfg.get("enabled", False), "p_target":target})
-                st.rerun()
-            render_auto_scan(client, bool(cfg.get("enabled")))
-        else:
-            render_preferences(client, user["id"])
-        st.caption("분할·배당·합병에 따른 보유 수량과 현금 자동 조정은 추후 반영합니다.")
-        render_admin(client)
     except (AccountError, ValueError, KeyError) as exc:
         st.error(str(exc))
+
+
+def render_auto_settings(client):
+    configs = client.rows("paper_auto_config")
+    cfg = configs[0] if configs else {}
+    st.write("나스닥 전체 · 1분 스캔 · 최소 30일 / 최대 120일 · 폭 15% 이하 · 양쪽 3회 터치")
+    st.caption("거래대금 500만 달러 이상 · 상단 돌파 / 하단 접근 / 하단 반등 · 1회 50만 원 · 현금 30% 유지")
+    st.write("신규 진입 설정: " + ("활성" if cfg.get("enabled") else "꺼짐"))
+    target = st.radio("상단 돌파 1차 익절률(%)", [3.0, 3.5], index=int(cfg.get("target")==3.5), horizontal=True)
+    st.caption("시작하면 백그라운드 작업기가 정규장에 세 전략을 감시합니다. 중지하면 기존 보유분의 매도 감시는 계속됩니다.")
+    if st.button("신규 진입 중지" if cfg.get("enabled") else "전체 후보 가상 자동매매 시작"):
+        client.rpc("paper_ensure_account")
+        client.rpc("paper_auto_enable", {"p_enabled":not cfg.get("enabled", False), "p_target":target})
+        st.rerun()
+    render_auto_scan(client, bool(cfg.get("enabled")))
 
 
 @st.fragment(run_every="30s")
