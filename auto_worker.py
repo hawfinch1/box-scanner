@@ -37,6 +37,12 @@ def shares(row):
         return None
 
 
+def display_quote(quote):
+    if not quote:
+        return {}
+    return {'price': float(quote['price']), 'observed_at': quote.get('observed_at')}
+
+
 def bulk_quotes(symbols, closing=None):
     def fetch(batch):
         response = requests.get('https://polling.finance.naver.com/api/realtime/worldstock/stock/'
@@ -75,6 +81,7 @@ class Scanner:
         self.names = {}
         self.watch = {}
         self.stats = {}
+        self.watched_quotes = {}
         self.state_path = Path(__file__).with_name('.auto-watch.sqlite3')
 
     def prepare(self, day):
@@ -92,6 +99,7 @@ class Scanner:
             with self.lock:
                 self.day, self.frames = day, frames
                 self.names, self.watch = listing.to_dict('index'), {}
+                self.watched_quotes = {}
                 with closing(sqlite3.connect(self.state_path)) as db, db:
                     db.execute('create table if not exists boxes(day text,symbol text,params text,primary key(day,symbol))')
                     db.execute('delete from boxes where day<>?',(str(day),))
@@ -129,13 +137,26 @@ class Scanner:
             self.stats = dict(scan_at=pd.Timestamp.now(tz='UTC').isoformat(),universe=len(self.names),
                               fresh=len(quotes),candidates=len(found),elapsed=round(time.monotonic()-started,2),
                               candidate_rows=[
-                                  {'code': self.names[symbol]['Code'], 'name': self.names[symbol]['Name'],
-                                   'price': float(quotes[symbol]['price']), 'lower': float(lo), 'upper': float(hi),
-                                   'upper_ready': bool(flags[0]), 'lower_ready': bool(flags[1])}
-                                  for symbol, (lo, hi, flags) in sorted(found.items())
+                                  {'symbol': symbol, 'code': self.names[symbol]['Code'],
+                                   'name': self.names[symbol]['Name'], 'lower': float(lo), 'upper': float(hi),
+                                   'upper_ready': bool(flags[0]), 'lower_ready': bool(flags[1]),
+                                   'candidate': symbol in found, **display_quote(quotes.get(symbol))}
+                                  for symbol, (lo, hi, flags) in sorted(self.watch.items())
                               ])
         LOG.info('scan universe=%d histories=%d fresh=%d candidates=%d watched=%d',
                  len(self.names),len(self.frames),len(quotes),len(found),len(self.watch))
+
+    def status_payload(self):
+        with self.lock:
+            status = dict(self.stats, id=1, updated=pd.Timestamp.now(tz='UTC').isoformat())
+            rows = {row['symbol']: row.copy() for row in status.get('candidate_rows', [])}
+            for symbol, quote in self.watched_quotes.items():
+                row = rows.get(symbol)
+                if row and (not row.get('observed_at') or
+                            pd.Timestamp(quote['observed_at']) >= pd.Timestamp(row['observed_at'])):
+                    row.update(display_quote(quote))
+            status['candidate_rows'] = list(rows.values())
+            return status
 
     def run(self):
         while True:
@@ -202,6 +223,9 @@ def watch_tick(client, scanner, previous):
         watch = {}
         lots = [l for l in lots if len(CAL.sessions_in_range(l['bought'],today))>=20]
     quotes = bulk_quotes(set(watch) | {l['symbol'] for l in lots}, closing)
+    with scanner.lock:
+        if scanner.day in (None, today):
+            scanner.watched_quotes.update({symbol: quote for symbol, quote in quotes.items() if symbol in watch})
     if not quotes:
         return
     fx, fx_day = fx_for(today-dt.timedelta(days=1))
@@ -287,9 +311,7 @@ def main():
         try:
             watch_tick(client,scanner,previous)
             if time.monotonic()-heartbeat >= 30:
-                with scanner.lock:
-                    status = dict(scanner.stats, id=1, updated=pd.Timestamp.now(tz='UTC').isoformat())
-                client.request('POST','/rest/v1/paper_auto_status',data=status,service=True,
+                client.request('POST','/rest/v1/paper_auto_status',data=scanner.status_payload(),service=True,
                                prefer='resolution=merge-duplicates,return=minimal')
                 heartbeat = time.monotonic()
         except Exception:

@@ -82,6 +82,10 @@ class StrategyRules(unittest.TestCase):
 
         tick('112.19', 0)
         client.rpc.assert_not_called()
+        scanner.watched_quotes['PRIVATE.O'] = {'price': D('42'), 'observed_at': clock.isoformat()}
+        snapshot = scanner.status_payload()['candidate_rows']
+        self.assertEqual([row['symbol'] for row in snapshot], [symbol])
+        self.assertEqual(snapshot[0]['observed_at'], clock.isoformat())
         tick('112.20', 1)
         buy = client.rpc.call_args.args[1]['p']
         self.assertEqual((buy['symbol'], buy['side'], buy['strategy'], buy['hi']),

@@ -9,12 +9,13 @@ from decimal import Decimal
 import pandas as pd
 import requests
 import streamlit as st
+from exchange_calendars import get_calendar
 
 from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 8
+ACCOUNT_UI_VERSION = 9
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황"):
@@ -505,7 +506,6 @@ def render():
         elif section == "전체 스캔 자동매매":
             configs = client.rows("paper_auto_config")
             cfg = configs[0] if configs else {}
-            render_auto_scan(client)
             st.write("나스닥 전체 · 1분 스캔 · 최소 30일 / 최대 120일 · 폭 15% 이하 · 양쪽 3회 터치")
             st.caption("거래대금 500만 달러 이상 · 상단 돌파 / 하단 접근 / 하단 반등 · 1회 50만 원 · 현금 30% 유지")
             st.write("신규 진입 설정: " + ("활성" if cfg.get("enabled") else "꺼짐"))
@@ -514,11 +514,7 @@ def render():
             if st.button("신규 진입 중지" if cfg.get("enabled") else "전체 후보 가상 자동매매 시작"):
                 client.rpc("paper_auto_enable", {"p_enabled":not cfg.get("enabled", False), "p_target":target})
                 st.rerun()
-            lots = client.rows("paper_auto_lots",params={"closed":"is.null","select":"symbol,strategy,entry,qty,bought,lo,hi,extended"})
-            if lots:
-                st.dataframe(lots, hide_index=True)
-            else:
-                st.caption("자동매매 보유분 없음")
+            render_auto_scan(client, bool(cfg.get("enabled")))
         else:
             render_preferences(client, user["id"])
         st.caption("분할·배당·합병에 따른 보유 수량과 현금 자동 조정은 추후 반영합니다.")
@@ -528,27 +524,142 @@ def render():
 
 
 @st.fragment(run_every="30s")
-def render_auto_scan(client):
+def render_auto_scan(client, enabled):
     try:
         status = client.rows("paper_auto_status")
+        lots = client.rows("paper_auto_lots", params={"closed": "is.null", "order": "bought.desc",
+                           "select": "symbol,strategy,entry,qty,bought,lo,hi,extended,target"})
     except AccountError as exc:
         st.warning(str(exc))
         return
     now = pd.Timestamp.now(tz="UTC")
+    calendar = get_calendar("XNYS")
+    market_open = calendar.is_open_on_minute(now.floor("min"))
+    session = calendar.minute_to_session(now.floor("min"), direction="previous")
     row = status[0] if status else {}
-    if not row or now-pd.Timestamp(row["updated"]) > pd.Timedelta(minutes=2):
-        st.warning("작업기 연결 대기 · 신규 신호와 체결 감시 상태를 확인하세요.")
-    if not row.get("scan_at"):
-        if row:
-            st.caption("정규장 전체 스캔 대기")
+    connected = bool(row) and now-pd.Timestamp(row["updated"]) <= pd.Timedelta(minutes=2)
+    scan_at = pd.Timestamp(row["scan_at"]) if row.get("scan_at") else None
+    scan_current = scan_at is not None and now-scan_at <= pd.Timedelta(minutes=3)
+    st.subheader("감시 종목")
+    if not connected:
+        st.warning("감시 프로세스 연결을 확인할 수 없습니다.")
+    elif not market_open:
+        st.caption("정규장 대기 중")
+    elif not scan_current:
+        st.caption("이번 정규장의 최신 전체 스캔 대기 중")
+    if not enabled:
+        st.caption("신규 진입 중지 · 전략 보유분의 매도 감시는 계속됩니다.")
+    if scan_at is not None:
+        st.caption(f"최근 스캔 {_auto_kst(scan_at)} KST · 최신 시세 {row['fresh']}/{row['universe']}종목 · "
+                   f"현재 조건 충족 {row['candidates']}종목 · {row['elapsed']}초")
+    snapshots = row.get("candidate_rows") or []
+    if snapshots:
+        price_column = st.column_config.NumberColumn(format="$%.2f")
+        st.dataframe([_auto_watch_row(snapshot, now, connected and market_open and scan_current, enabled)
+                      for snapshot in snapshots], hide_index=True, column_config={
+                          label: price_column for label in ("관측가", "고정 하단", "고정 상단", "상단 매수 기준", "하단 매수 기준")
+                      })
+    else:
+        st.info("최근 스캔에서 등록된 감시 후보가 없습니다." if scan_at is not None
+                else "첫 전체 스캔이 끝나면 감시 후보가 표시됩니다.")
+
+    st.subheader("자동매매 보유 현황")
+    if lots:
+        quotes = {item.get("symbol") or f"{item.get('code')}.O": item for item in snapshots}
+        st.caption("수익률은 달러 주가 기준이며, 거래일은 매수일을 포함합니다.")
+        st.dataframe([_auto_lot_row(lot, quotes.get(lot["symbol"], {}), calendar, session, now)
+                      for lot in lots], hide_index=True, column_config={
+                          "매수가": st.column_config.NumberColumn(format="$%.2f"),
+                          "관측가": st.column_config.NumberColumn(format="$%.2f"),
+                          "수익률(%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                      })
+    else:
+        st.info("자동매매 보유 종목이 없습니다.")
+
+    st.subheader("최근 자동매매 체결")
+    try:
+        fills = _auto_fills(client)
+    except AccountError:
+        st.warning("자동매매 체결 내역을 불러오지 못했습니다. 다음 갱신 때 다시 확인합니다.")
         return
-    scan_at = pd.Timestamp(row["scan_at"]).tz_convert("Asia/Seoul")
-    st.caption(f"최근 스캔 {scan_at:%Y-%m-%d %H:%M:%S} KST · 최신 시세 {row['fresh']}/{row['universe']}종목 · 후보 {row['candidates']} · {row['elapsed']}초")
-    candidates = row.get("candidate_rows") or []
-    if candidates:
-        with st.expander("최근 스캔 후보 보기"):
-            st.dataframe(pd.DataFrame(candidates).rename(columns={
-                "code": "종목코드", "name": "종목명", "price": "관측가 ($)",
-                "lower": "고정 하단 ($)", "upper": "고정 상단 ($)",
-                "upper_ready": "상단 전략 지표 충족", "lower_ready": "하단 전략 지표 충족",
-            }), hide_index=True)
+    if fills:
+        st.dataframe(fills, hide_index=True, column_config={
+            "체결가": st.column_config.NumberColumn(format="$%.2f"),
+            "실현손익(원)": st.column_config.NumberColumn(format="%,.0f"),
+        })
+    else:
+        st.info("자동매매 체결 내역이 없습니다.")
+
+
+def _auto_kst(value):
+    return pd.Timestamp(value).tz_convert("Asia/Seoul").strftime("%Y-%m-%d %H:%M:%S") if value else "—"
+
+
+def _auto_watch_row(snapshot, now, scanning, enabled):
+    price, low, high = snapshot.get("price"), snapshot["lower"], snapshot["upper"]
+    observed = snapshot.get("observed_at")
+    upper = float(Decimal(str(high)) * Decimal("1.02")) if snapshot["upper_ready"] else None
+    lower = float(Decimal(str(low)) * Decimal("1.005")) if snapshot["lower_ready"] else None
+    if not scanning:
+        state = "최근 스캔 참고"
+    elif not enabled:
+        state = "신규 진입 중지"
+    elif not observed or now-pd.Timestamp(observed) > pd.Timedelta(seconds=180):
+        state = "최신 시세 대기"
+    elif upper is None and lower is None:
+        state = "진입 지표 미충족"
+    else:
+        state = "진입 교차 감시"
+    return {"종목": f"{snapshot.get('name') or snapshot['code']} ({snapshot['code']})",
+            "박스": "최근 스캔 충족" if snapshot.get("candidate", True) else "등록 후 추적 중",
+            "관측가": price, "고정 하단": low, "고정 상단": high, "상단 매수 기준": upper,
+            "상단 기준까지(%)": round((upper / price - 1) * 100, 2) if upper and price else None,
+            "하단 매수 기준": lower, "상태": state, "관측 시각(KST)": _auto_kst(observed)}
+
+
+def _auto_lot_row(lot, quote, calendar, session, now):
+    price = quote.get("price")
+    observed = quote.get("observed_at")
+    price = price if observed and now-pd.Timestamp(observed) <= pd.Timedelta(seconds=180) else None
+    price_basis = _auto_kst(observed) + " KST" if price is not None else "시세 확인 대기"
+    if price is None:
+        try:
+            market_quote = quote_for("us", lot["symbol"]) if calendar.is_open_on_minute(now.floor("min")) else {}
+            if market_quote.get("eligible"):
+                price = float(market_quote["price"])
+                price_basis = _auto_kst(market_quote["observed_at"]) + " KST"
+            else:
+                close = reference_quote("us", lot["symbol"], str(session.date()))
+                price = float(close["price"])
+                price_basis = f"{close['date']} 확정 종가"
+        except (ValueError, requests.RequestException, KeyError, ArithmeticError):
+            pass
+    entry = float(lot["entry"])
+    sessions = len(calendar.sessions_in_range(lot["bought"], session))
+    if lot["strategy"] == "상단 돌파":
+        threshold = f"${float(lot['hi']):,.2f} 박스 재진입 · +10% 익절"
+        threshold += " · +3% 아래 또는 거래량 유지 실패" if lot["extended"] else f" · +{lot['target']}%에서 거래량 확인"
+    else:
+        threshold = f"${float(lot['hi']):,.2f} 상단 도달 · ${float(lot['lo']) * .99:,.2f} 손절"
+    return {"종목": quote.get("name") or lot["symbol"].split(".")[0], "매수 전략": lot["strategy"],
+            "수량": lot["qty"], "매수가": entry, "관측가": price, "가격 기준": price_basis,
+            "수익률(%)": (price / entry - 1) * 100 if price else None,
+            "보유 거래일": sessions, "매도 조건": threshold + " · 20거래일 만기"}
+
+
+def _auto_fills(client):
+    fills = []
+    for side, fk in (("buy", "id"), ("sell", "closed")):
+        rows = client.rows("paper_orders", params={
+            "select": "name,code,quantity,price,realized_pnl,quote_fetched_at,message,"
+                      f"lot:paper_auto_lots!paper_auto_lots_{fk}_fkey!inner(strategy)",
+            "status": "eq.filled", "side": f"eq.{side}", "order": "quote_fetched_at.desc,id.desc", "limit": "20",
+        })
+        for order in rows:
+            lot = order["lot"]
+            strategy = (lot[0] if isinstance(lot, list) else lot)["strategy"]
+            fills.append({"시각(KST)": _auto_kst(order["quote_fetched_at"]), "종목": f"{order['name']} ({order['code']})",
+                          "구분": "매수" if side == "buy" else "매도", "전략": strategy, "수량": order["quantity"],
+                          "체결가": float(order["price"]), "사유": order["message"],
+                          "실현손익(원)": round(float(order["realized_pnl"])) if order["realized_pnl"] is not None else None})
+    return sorted(fills, key=lambda fill: fill["시각(KST)"], reverse=True)[:20]
