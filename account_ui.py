@@ -15,7 +15,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 12
+ACCOUNT_UI_VERSION = 13
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황"):
@@ -405,7 +405,8 @@ def render_orders(client, orders):
     if display.empty:
         st.info("해당 주문·체결 내역이 없습니다.")
     else:
-        display["접수 시각(KST)"] = pd.to_datetime(display["접수 시각(KST)"], utc=True).dt.tz_convert("Asia/Seoul").dt.strftime("%Y-%m-%d %H:%M:%S")
+        placed_at = pd.to_datetime(display["접수 시각(KST)"], format="ISO8601", utc=True, errors="coerce")
+        display["접수 시각(KST)"] = placed_at.dt.tz_convert("Asia/Seoul").dt.strftime("%Y-%m-%d %H:%M:%S").fillna("확인 불가")
         st.dataframe(display, hide_index=True, column_config={
             "체결금액(원)": st.column_config.NumberColumn(format="%,.0f"),
             "실현손익(원)": st.column_config.NumberColumn(format="%,.0f")})
