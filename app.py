@@ -298,12 +298,31 @@ if "recent_view" in st.session_state:
         st.warning("돌파를 비교할 확정 거래일 시세가 부족합니다. 다시 검색하세요.")
         st.stop()
     st.caption(f"{market} · {date} 종가 기준 · 직전 거래일 박스 대비 확정 종가 {used_band:g}% 이상 이탈")
-    for direction in ("상방", "하방"):
+    base_only = st.checkbox("하락 후 바닥 박스 돌파만 보기", key="recent_base_breakouts")
+    recent_ma = list(ma_periods)
+    filter_key = "all"
+    if base_only:
+        import recent_breakouts
+        if not hasattr(recent_breakouts, "base_breakouts"):
+            import importlib
+            importlib.reload(recent_breakouts)
+        a, b, c = st.columns(3)
+        base_ma = a.selectbox("장기 이동평균선", [120, 150, 200], format_func=lambda days: f"{days}일선")
+        min_decline = b.number_input("박스 형성 전 최소 낙폭 (%)", min_value=5, max_value=60, value=15)
+        min_volume = c.number_input("돌파 거래량 최소 배율", min_value=1.0, max_value=10.0, value=1.5, step=0.1)
+        st.caption("박스 시작 전 60거래일 최고 종가에서 박스 첫날 종가까지의 낙폭을 봅니다. "
+                   "돌파 종가는 장기 이평선 이상, 장기 이평선의 최근 20거래일 변화는 −1% 이상이어야 합니다. "
+                   "거래량은 돌파일 직전 20거래일 평균과 비교합니다. 필요한 일봉이 부족한 종목은 제외합니다.")
+        records = recent_breakouts.base_breakouts(records, st.session_state.get("recent_prices", {}),
+                                                  base_ma, min_decline, min_volume)
+        recent_ma = sorted(set(recent_ma) | {base_ma})
+        filter_key = f"base_{base_ma}_{min_decline}_{min_volume}"
+    for direction in (("상방",) if base_only else ("상방", "하방")):
         found = [r for r in records if r["방향"] == direction]
         st.markdown(f"**{direction} 돌파 · {len(found)}종목**")
         if found:
             event = st.dataframe(pd.DataFrame(found), hide_index=True, on_select="rerun",
-                                 selection_mode="single-row", key=f"recent_table_{market}_{date}_{used_band}_{direction}")
+                                 selection_mode="single-row", key=f"recent_table_{market}_{date}_{used_band}_{direction}_{filter_key}")
             selected = event.selection.rows
             item = found[selected[0]] if selected and selected[0] < len(found) else found[0]
             stock_key = st.session_state.get("recent_keys", {}).get(item["종목코드"])
@@ -322,9 +341,9 @@ if "recent_view" in st.session_state:
                 fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22], vertical_spacing=0.03)
                 fig.add_trace(go.Candlestick(x=bars.index, open=bars.Open, high=bars.High, low=bars.Low,
                                              close=bars.Close, name="일봉"), row=1, col=1)
-                for n in ma_periods:
+                for n in recent_ma:
                     fig.add_trace(go.Scatter(x=bars.index, y=prices.Close.rolling(n).mean().reindex(bars.index),
-                                             name=f"{n}일선", line=dict(color=MA_COLORS[n])), row=1, col=1)
+                                             name=f"{n}일선", line=dict(color=MA_COLORS.get(n, "#52616b"))), row=1, col=1)
                 fig.add_trace(go.Bar(x=bars.index, y=bars.Volume, name="거래량"), row=2, col=1)
                 fig.add_shape(type="rect", x0=prices.index[-size-1], x1=prices.index[-2],
                               y0=item["하단"], y1=item["상단"], fillcolor="rgba(255,193,7,0.15)",

@@ -1,6 +1,45 @@
 """직전 박스 대비 최신 확정 종가 이탈 검색."""
+from math import isfinite
+
 import box
 from history_cases import _thresholds
+
+
+def base_breakout_metrics(prices, box_days, ma_days):
+    """돌파일까지의 시세로 박스 형성 전 낙폭, 이평선 방향, 상대 거래량을 계산."""
+    start = len(prices) - 1 - box_days
+    if start < 60 or len(prices) < ma_days + 20:
+        return None
+    close = prices.Close
+    peak = close.iloc[start - 60:start].max()
+    box_start = close.iloc[start]
+    current_ma = close.iloc[-ma_days:].mean()
+    past_ma = close.iloc[-ma_days - 20:-20].mean()
+    usual_volume = prices.Volume.iloc[-21:-1].mean()
+    if not all(isfinite(value) and value > 0 for value in
+               (peak, box_start, current_ma, past_ma, usual_volume, close.iloc[-1], prices.Volume.iloc[-1])):
+        return None
+    return {
+        "decline": (1 - box_start / peak) * 100,
+        "ma_change": (current_ma / past_ma - 1) * 100,
+        "ma": current_ma,
+        "volume_ratio": prices.Volume.iloc[-1] / usual_volume,
+    }
+
+
+def base_breakouts(rows, prices_by_code, ma_days, min_decline, min_volume_ratio):
+    found = []
+    for row in rows:
+        prices = prices_by_code.get(row["종목코드"])
+        if row["방향"] != "상방" or prices is None:
+            continue
+        metrics = base_breakout_metrics(prices, row["직전 박스기간"], ma_days)
+        if (metrics and metrics["decline"] + 1e-9 >= min_decline and metrics["ma_change"] >= -1.0 - 1e-9
+                and row["확정 종가"] >= metrics["ma"] and metrics["volume_ratio"] >= min_volume_ratio):
+            found.append({**row, "박스 전 낙폭(%)": round(metrics["decline"], 2),
+                          f"{ma_days}일선 20일 변화(%)": round(metrics["ma_change"], 2),
+                          "돌파 거래량(배)": round(metrics["volume_ratio"], 2)})
+    return found
 
 
 def latest_breakouts(histories, listing, params, ma, min_value, value_div, previous, latest, band):
