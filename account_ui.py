@@ -15,7 +15,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 11
+ACCOUNT_UI_VERSION = 12
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황"):
@@ -283,7 +283,14 @@ def render_order_form(client, account, positions, live_enabled=True):
     import stock_history
     listing, unavailable = stock_history.catalog()
     for label in unavailable:
-        st.warning(f"{label} 종목 목록 조회 대기")
+        st.warning(f"{label} 전체 종목 목록 조회 대기 · 보유 종목은 선택할 수 있습니다.")
+    held = pd.DataFrame(
+        [{"Key": item["symbol"], "Name": item["name"], "Code": item["code"], "Region": item["region"]}
+         for item in positions if item["symbol"] not in listing.index],
+        columns=["Key", "Name", "Code", "Region"],
+    ).drop_duplicates("Key").set_index("Key")
+    if not held.empty:
+        listing = pd.concat([listing, held])
     requested = st.session_state.pop("paper_order_symbol", None)
     if requested is not None:
         st.session_state["paper_stock"] = requested if requested in listing.index else None
