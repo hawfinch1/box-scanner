@@ -15,7 +15,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 10
+ACCOUNT_UI_VERSION = 11
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황"):
@@ -23,7 +23,7 @@ def enter_account(symbol=None, section="계좌 현황"):
     st.session_state["account_view"] = True
     st.session_state["paper_section"] = section
     if symbol:
-        st.session_state["paper_stock"] = symbol
+        st.session_state["paper_order_symbol"] = symbol
 
 
 def leave_account():
@@ -250,10 +250,13 @@ def render_positions_table(marks, positions, user_id):
     if holding:
         st.caption(f"선택 종목 · {holding['name']} ({holding['code']})")
     else:
-        st.caption("종목 행을 선택한 뒤 아래 버튼을 누르면 해당 종목의 차트와 과거 박스를 엽니다.")
-    st.button("선택 종목 차트·과거 박스 보기", key="paper_holding_chart",
-              disabled=holding is None, on_click=open_history,
-              args=(holding["symbol"] if holding else None,))
+        st.caption("보유 종목 행을 선택하면 해당 종목의 차트를 열거나 주문할 수 있습니다.")
+    symbol = holding["symbol"] if holding else None
+    chart, order = st.columns(2)
+    chart.button("선택 종목 차트·과거 박스 보기", key="paper_holding_chart",
+                 disabled=holding is None, on_click=open_history, args=(symbol,))
+    order.button("선택 종목 주문하기", key="paper_holding_order",
+                 disabled=holding is None, on_click=enter_account, args=(symbol, "주문하기"))
 
 
 def render_preferences(client, user_id):
@@ -281,10 +284,19 @@ def render_order_form(client, account, positions, live_enabled=True):
     listing, unavailable = stock_history.catalog()
     for label in unavailable:
         st.warning(f"{label} 종목 목록 조회 대기")
+    requested = st.session_state.pop("paper_order_symbol", None)
+    if requested is not None:
+        st.session_state["paper_stock"] = requested if requested in listing.index else None
+        if requested not in listing.index:
+            st.warning(f"선택한 종목({requested})을 주문 가능 목록에서 찾지 못했습니다.")
+    elif st.session_state.get("paper_stock") not in listing.index:
+        st.session_state.pop("paper_stock", None)
     if listing.empty:
         return
-    symbol = st.selectbox("가상매매 종목", listing.index, key="paper_stock",
+    symbol = st.selectbox("가상매매 종목", listing.index, index=None, key="paper_stock",
                           format_func=lambda k: f"{listing.at[k,'Name']} ({listing.at[k,'Code']})")
+    if symbol is None:
+        return
     region = listing.at[symbol, "Region"]
     owned = sum(int(p["quantity"]) for p in positions if p["region"] == region and p["symbol"] == symbol)
     quote = None
@@ -513,9 +525,7 @@ def render_manual_account(client, user_id, section):
                 render_positions_table(marks, positions, user_id)
             else:
                 st.info("보유 종목이 없습니다. 주문하기에서 종목·예상 금액을 확인하고 예약할 수 있습니다.")
-            a, b = st.columns(2)
-            a.button("종목 주문하기", on_click=enter_account, args=(None, "주문하기"))
-            b.button("주문·체결내역 보기", on_click=enter_account, args=(None, "주문·체결내역"))
+            st.button("주문·체결내역 보기", on_click=enter_account, args=(None, "주문·체결내역"))
         elif section == "주문하기":
             try:
                 live_enabled = client.rpc("paper_trading_version") == "intraday-v1"
