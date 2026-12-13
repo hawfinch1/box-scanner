@@ -15,15 +15,19 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 13
+ACCOUNT_UI_VERSION = 14
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
-def enter_account(symbol=None, section="계좌 현황"):
+def enter_account(symbol=None, section="계좌 현황", force_side=None):
     st.session_state["paper_current_settings"] = saved_settings()
     st.session_state["account_view"] = True
     st.session_state["paper_section"] = section
     if symbol:
         st.session_state["paper_order_symbol"] = symbol
+    if section == "주문하기":
+        st.session_state["paper_order_mode"] = "강제매수·청산" if force_side else "일반 주문"
+        if force_side:
+            st.session_state["paper_force_side"] = force_side
 
 
 def leave_account():
@@ -242,6 +246,7 @@ def render_positions_table(marks, positions, user_id):
         column_config={
             "수익률(%)": st.column_config.NumberColumn(format="%+.2f%%"),
             "평가손익(원)": st.column_config.NumberColumn(format="%,.0f"),
+            "취득금액(원)": st.column_config.NumberColumn(format="%,.0f"),
             "평균 매입단가(원)": st.column_config.NumberColumn(format="%,.2f"),
             "평가금액(원)": st.column_config.NumberColumn(format="%,.0f")})
     selected = event.selection.rows
@@ -257,6 +262,11 @@ def render_positions_table(marks, positions, user_id):
                  disabled=holding is None, on_click=open_history, args=(symbol,))
     order.button("선택 종목 주문하기", key="paper_holding_order",
                  disabled=holding is None, on_click=enter_account, args=(symbol, "주문하기"))
+    buy, sell = st.columns(2)
+    buy.button("선택 종목 강제매수", key="paper_holding_force_buy", disabled=holding is None,
+               on_click=enter_account, args=(symbol, "주문하기", "buy"))
+    sell.button("선택 종목 강제매도 · 전량 청산", key="paper_holding_force_sell", disabled=holding is None,
+                on_click=enter_account, args=(symbol, "주문하기", "sell"))
 
 
 def render_preferences(client, user_id):
@@ -279,7 +289,7 @@ def render_preferences(client, user_id):
             st.success("검색 조건·표시 기간·이평선 설정을 계정에 저장했습니다.")
 
 
-def render_order_form(client, account, positions, live_enabled=True):
+def render_order_form(client, account, positions, live_enabled=True, *, user_id=None):
     import stock_history
     listing, unavailable = stock_history.catalog()
     for label in unavailable:
@@ -321,6 +331,11 @@ def render_order_form(client, account, positions, live_enabled=True):
             st.caption(f"예상 환산 환율: 1 USD = {quote['rate']:,.2f}원 · 환율 기준일 {quote['fx_date']}")
     except (requests.RequestException, ValueError, KeyError):
         st.warning("기준 가격·환율을 조회하지 못했습니다. 예상 금액 확인 후 주문할 수 있습니다.")
+    mode = st.radio("주문 화면", ["일반 주문", "강제매수·청산"], horizontal=True, key="paper_order_mode")
+    if mode == "강제매수·청산":
+        render_force_order(client, user_id, region, symbol, listing.at[symbol, "Code"],
+                           listing.at[symbol, "Name"], owned, quote)
+        return
     # form 밖에 두어 수량·매매 방향을 바꾸면 예상 금액도 즉시 갱신됨.
     side = st.radio("주문 방향", ["buy", "sell"], horizontal=True, key="paper_order_side",
                     format_func=lambda x: "매수" if x == "buy" else "매도")
@@ -393,6 +408,53 @@ def render_order_form(client, account, positions, live_enabled=True):
         st.session_state["paper_notice"] = f"주문 접수: {message} · 주문번호 {order['id']}"
         st.rerun()
     st.caption("같은 내용으로 다시 누르면 동일 주문을 확인합니다. 추가 주문은 새 주문 시작을 누르세요.")
+
+
+def render_force_order(client, user_id, region, symbol, code, name, owned, quote):
+    from paper_intraday import intraday_fill_quote, live_quote
+
+    side = st.radio("강제 주문 방향", ["buy", "sell"], horizontal=True, key="paper_force_side",
+                    format_func=lambda value: "강제매수" if value == "buy" else "강제매도 · 전량 청산")
+    st.caption("자동매매 신호와 관계없이 최신 정규장 시세로 가상 체결합니다. 전량 청산에는 자동매매 보유분도 포함됩니다.")
+    with st.form("paper_force_order"):
+        quantity = st.number_input("매수 수량(주)", 1, 1000000, 1) if side == "buy" else owned
+        if side == "sell":
+            st.write(f"청산 수량 **{owned:,}주**")
+        approved = st.checkbox(f"{name} ({code}) 가상 주문을 확인함")
+        submitted = st.form_submit_button(
+            "강제매수 체결" if side == "buy" else "강제매도 체결",
+            disabled=not client.service_key or not user_id or quantity == 0 or not (quote and quote.get("eligible")),
+        )
+    if not (quote and quote.get("eligible")):
+        st.info("최신 정규장 시세를 확인하면 강제 주문을 실행할 수 있습니다.")
+    if not submitted:
+        return
+    if not approved:
+        st.warning("가상 주문 확인에 체크해 주세요.")
+        return
+    try:
+        current = live_quote(region, symbol)
+        nonce = request_id("paper_force_request", (user_id, region, symbol, side, int(quantity)))
+        fill = intraday_fill_quote(
+            {"id": nonce, "region": region, "symbol": symbol, "order_kind": "market",
+             "placed_at": current["observed_at"]}, current)
+        if fill is None:
+            st.warning("새로운 정규장 시세를 확인하지 못했습니다.")
+            return
+        order = client.rpc("paper_force_trade", {"p": {
+            "user": user_id, "id": nonce, "region": region, "symbol": symbol, "code": str(code),
+            "name": name, "side": side, "quantity": int(quantity),
+            "price": fill["p_price"], "fx": fill["p_fx"], "fx_date": fill["p_fx_date"],
+            "trade_date": fill["p_trade_date"], "quote_at": fill["p_quote_at"],
+        }}, service=True)
+    except (AccountError, requests.RequestException, ValueError, KeyError) as exc:
+        st.warning(f"가상 강제 주문을 확인하지 못했습니다. {exc}")
+        return
+    st.session_state.pop("paper_force_request", None)
+    if order["status"] == "filled":
+        st.session_state["paper_notice"] = f"{name} {quantity:,}주 · {order['message']} 체결"
+        st.rerun()
+    st.warning(order.get("message") or "가상 주문을 체결하지 못했습니다.")
 
 
 def render_orders(client, orders):
@@ -539,7 +601,7 @@ def render_manual_account(client, user_id, section):
                 live_enabled = client.rpc("paper_trading_version") == "intraday-v1"
             except AccountError:
                 live_enabled = False
-            render_order_form(client, account, positions, live_enabled)
+            render_order_form(client, account, positions, live_enabled, user_id=user_id)
     except (AccountError, ValueError, KeyError) as exc:
         st.error(str(exc))
 
@@ -548,7 +610,7 @@ def render_auto_settings(client):
     configs = client.rows("paper_auto_config")
     cfg = configs[0] if configs else {}
     st.write("나스닥 전체 · 1분 스캔 · 최소 30일 / 최대 120일 · 폭 15% 이하 · 양쪽 3회 터치")
-    st.caption("거래대금 500만 달러 이상 · 상단 돌파 / 하단 접근 / 하단 반등 · 1회 50만 원 · 현금 30% 유지")
+    st.caption("거래대금 500만 달러 이상 · 상단 돌파 / 하단 접근 / 하단 반등 · 1회 50만 원 · 현금 15% 유지")
     st.write("신규 진입 설정: " + ("활성" if cfg.get("enabled") else "꺼짐"))
     target = st.radio("상단 돌파 1차 익절률(%)", [3.0, 3.5], index=int(cfg.get("target")==3.5), horizontal=True)
     st.caption("시작하면 백그라운드 작업기가 정규장에 세 전략을 감시합니다. 중지하면 기존 보유분의 매도 감시는 계속됩니다.")
@@ -693,7 +755,7 @@ def _auto_fills(client):
         })
         for order in rows:
             lot = order["lot"]
-            strategy = (lot[0] if isinstance(lot, list) else lot)["strategy"]
+            strategy = " · ".join(dict.fromkeys(item["strategy"] for item in (lot if isinstance(lot, list) else [lot])))
             fills.append({"시각(KST)": _auto_kst(order["quote_fetched_at"]), "종목": f"{order['name']} ({order['code']})",
                           "구분": "매수" if side == "buy" else "매도", "전략": strategy, "수량": order["quantity"],
                           "체결가": float(order["price"]), "사유": order["message"],
