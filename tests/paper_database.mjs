@@ -167,5 +167,30 @@ assert.equal((await rpc("paper_force_trade",[forceBuy])).status,"filled");
 assert.equal(Number((await db.query("select quantity from public.paper_positions where symbol='TEST.O'")).rows[0].quantity),3);
 await role("authenticated", b);
 await assert.rejects(rpc("paper_force_trade",[forceBuy]),/permission denied/);
+await db.exec("reset role");
+await db.exec(await fs.readFile(new URL("../sql/005_paper_close_liquidation.sql", import.meta.url), "utf8"));
+for (const signature of ["paper_force_trade(jsonb)", "paper_fill_order(uuid,numeric,numeric,date,date,timestamptz)"]) {
+  const definition = (await db.query("select pg_get_functiondef($1::regprocedure) as src",[signature])).rows[0].src;
+  await db.exec(definition.replaceAll("clock_timestamp()", "'2026-12-14T00:20:00Z'::timestamptz"));
+}
+const closeSell = {...force,id:crypto.randomUUID(),quantity:3,price:14,at_previous_close:true,
+  trade_date:"2026-12-11",quote_at:"2026-12-11T21:00:00Z",fx_date:"2026-12-10"};
+await role("authenticated", b);
+await assert.rejects(rpc("paper_force_trade",[closeSell]),/permission denied/);
+await role("service_role");
+await assert.rejects(rpc("paper_force_trade",[{...closeSell,side:"buy"}]), /매도 전용/);
+await assert.rejects(rpc("paper_force_trade",[{...closeSell,quantity:2}]), /보유 수량이 변경/);
+await assert.rejects(rpc("paper_force_trade",[{...closeSell,trade_date:"2026-12-10"}]), /종가 청산 자료/);
+await assert.rejects(rpc("paper_force_trade",[{...closeSell,at_previous_close:false}]), /최신 정규장/);
+await db.query("update public.paper_auto_lots set closed=null,qty=3 where id=$1",[underOldMinimum.order]);
+const closedAtPreviousClose = await rpc("paper_force_trade",[closeSell]);
+assert.equal(closedAtPreviousClose.status,"filled");
+assert.equal(closedAtPreviousClose.fill_date,"2026-12-13");
+assert.equal(closedAtPreviousClose.order_kind,"previous_close");
+assert.equal(Number(closedAtPreviousClose.realized_pnl),6000);
+assert.equal((await rpc("paper_force_trade",[closeSell])).id,closeSell.id);
+assert.equal((await db.query("select id from public.paper_cash_events where order_id=$1",[closeSell.id])).rows.length,1);
+assert.equal((await db.query("select closed from public.paper_auto_lots where id=$1",[underOldMinimum.order])).rows[0].closed,closeSell.id);
+assert.equal((await db.query("select quantity from public.paper_positions where symbol='TEST.O'")).rows.length,0);
 await db.close();
-console.log("PostgreSQL checks passed, including 15% auto cash floor, forced buys and full liquidation.");
+console.log("PostgreSQL checks passed, including forced liquidation at the previous close.");
