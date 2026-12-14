@@ -11,11 +11,12 @@ import requests
 import streamlit as st
 from exchange_calendars import get_calendar
 
+from auto_strategy import TARGETS
 from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 15
+ACCOUNT_UI_VERSION = 16
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -563,7 +564,7 @@ def render():
             st.rerun()
         section = st.radio("가상계좌 메뉴", ACCOUNT_SECTIONS, horizontal=True, key="paper_section")
         if section == "전체 스캔 자동매매":
-            render_auto_settings(client)
+            render_auto_settings(client, user["id"])
         elif section == "관심종목·설정":
             render_preferences(client, user["id"])
         else:
@@ -630,19 +631,63 @@ def render_manual_account(client, user_id, section):
         st.error(str(exc))
 
 
-def render_auto_settings(client):
+def render_auto_settings(client, user_id):
     configs = client.rows("paper_auto_config")
     cfg = configs[0] if configs else {}
     st.write("나스닥 전체 · 1분 스캔 · 최소 30일 / 최대 120일 · 폭 15% 이하 · 양쪽 3회 터치")
     st.caption("거래대금 500만 달러 이상 · 상단 돌파 / 하단 접근 / 하단 반등 · 1회 50만 원 · 현금 15% 유지")
     st.write("신규 진입 설정: " + ("활성" if cfg.get("enabled") else "꺼짐"))
-    target = st.radio("상단 돌파 1차 익절률(%)", [3.0, 3.5], index=int(cfg.get("target")==3.5), horizontal=True)
+    saved_target = float(cfg.get("target", 3))
+    target = st.radio("상단 돌파 1차 익절률(%)", TARGETS, index=TARGETS.index(saved_target), horizontal=True)
+    st.caption("익절률 변경은 이후 상단 돌파 매수분부터 적용됩니다.")
     st.caption("시작하면 백그라운드 작업기가 정규장에 세 전략을 감시합니다. 중지하면 기존 보유분의 매도 감시는 계속됩니다.")
-    if st.button("신규 진입 중지" if cfg.get("enabled") else "전체 후보 가상 자동매매 시작"):
-        client.rpc("paper_ensure_account")
-        client.rpc("paper_auto_enable", {"p_enabled":not cfg.get("enabled", False), "p_target":target})
+    enabled = bool(cfg.get("enabled"))
+    actions, settings = st.columns(2)
+    if settings.button("익절률 저장", disabled=target == saved_target):
+        client.rpc("paper_auto_enable", {"p_enabled": enabled, "p_target": target})
         st.rerun()
-    render_auto_scan(client, bool(cfg.get("enabled")))
+    if actions.button("신규 진입 중지" if enabled else "전체 후보 가상 자동매매 시작"):
+        client.rpc("paper_auto_enable", {"p_enabled": not enabled, "p_target": target})
+        st.rerun()
+    render_auto_report(client, user_id)
+    render_auto_scan(client, enabled)
+
+
+@st.fragment
+def render_auto_report(client, user_id):
+    from paper_auto_report import report_xlsx, trade_report
+
+    with st.expander("전체 자동매매 분석 · Excel 내보내기"):
+        key = f"paper_auto_report_{user_id}"
+        if st.button("전체 체결 불러오기"):
+            with st.spinner("자동매매 체결 내역을 집계 중입니다…"):
+                try:
+                    st.session_state[key] = trade_report(client.rpc("paper_auto_history"))
+                except AccountError as exc:
+                    st.warning(str(exc))
+        if key not in st.session_state:
+            return
+        summary, strategy, reasons, fills = st.session_state[key]
+        if not fills:
+            st.info("자동매매 체결 내역이 없습니다.")
+            return
+        st.caption(f"전체 체결 {len(fills):,}건 · 매도 {summary['매도 체결']:,}건 · 매도 체결 기준 원화 실현손익")
+        a, b, c = st.columns(3)
+        a.metric("실현손익", f"{summary['실현손익(원)']:+,.0f}원")
+        b.metric("수익 · 손실 · 보합", f"{summary['수익']:,} · {summary['손실']:,} · {summary['보합']:,}건")
+        c.metric("수익 체결 비율", f"{summary['수익']/summary['매도 체결']:.1%}" if summary["매도 체결"] else "—")
+        st.caption("미청산 평가손익은 제외합니다. 강제청산에 수동 보유분이 섞이면 주문 손익을 자동매매 수량 비율로 배분합니다.")
+        st.download_button("Excel 내려받기", report_xlsx(summary, strategy, reasons, fills),
+                           "자동매매_전체_체결_분석.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", on_click="ignore")
+        money = {"실현손익(원)": st.column_config.NumberColumn(format="%+,.0f")}
+        tabs = st.tabs(["전략별", "매도 사유별", "전체 체결"])
+        tabs[0].dataframe(strategy, hide_index=True, column_config=money)
+        tabs[1].dataframe(reasons, hide_index=True, column_config=money)
+        tabs[2].dataframe(fills, hide_index=True, column_config={
+            "자동매매 실현손익(원)": st.column_config.NumberColumn(format="%+,.0f"),
+            "전체 주문 실현손익(원)": st.column_config.NumberColumn(format="%+,.0f"),
+        })
 
 
 @st.fragment(run_every="30s")
@@ -760,9 +805,12 @@ def _auto_lot_row(lot, quote, calendar, session, now):
     sessions = len(calendar.sessions_in_range(lot["bought"], session))
     if lot["strategy"] == "상단 돌파":
         threshold = f"${float(lot['hi']):,.2f} 박스 재진입 · +10% 익절"
-        threshold += " · +3% 아래 또는 거래량 유지 실패" if lot["extended"] else f" · +{lot['target']}%에서 거래량 확인"
+        floor = min(3.0, float(lot["target"]))
+        threshold += f" · +{floor:g}% 아래 또는 거래량 유지 실패" if lot["extended"] else f" · +{lot['target']}%에서 거래량 확인"
     else:
-        threshold = f"${float(lot['hi']):,.2f} 상단 도달 · ${float(lot['lo']) * .99:,.2f} 손절"
+        threshold = f"${float(lot['hi']):,.2f} 상단 도달"
+        if lot["strategy"] == "하단 반등":
+            threshold += f" · ${float(lot['lo']) * .99:,.2f} 손절"
     return {"종목": quote.get("name") or lot["symbol"].split(".")[0], "매수 전략": lot["strategy"],
             "수량": lot["qty"], "매수가": entry, "관측가": price, "가격 기준": price_basis,
             "수익률(%)": (price / entry - 1) * 100 if price else None,

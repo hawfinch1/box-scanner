@@ -48,6 +48,25 @@ class StrategyRules(unittest.TestCase):
         self.assertEqual(action('104',1,True),'거래량 유지 실패')
         self.assertEqual(action('104',1,False,True),'20거래일 만기')
 
+    def test_lower_approach_exits_at_top_or_maturity(self):
+        lot = {"strategy": "하단 접근", "lo": 100, "hi": 110}
+        self.assertIsNone(r.decision(lot, D("99"), None, None, False, False))
+        self.assertEqual(r.decision(lot, D("110"), None, None, False, False), "박스 상단 도달")
+        self.assertEqual(r.decision(lot, D("99"), None, None, False, True), "20거래일 만기")
+        lot["strategy"] = "하단 반등"
+        self.assertEqual(r.decision(lot, D("99"), None, None, False, False), "하단 1% 이탈")
+
+    def test_lower_profit_targets_support_volume_extension(self):
+        for target in (1.5, 2.0):
+            with self.subTest(target=target):
+                limit = D("100") + D(str(target))
+                lot = dict(strategy="상단 돌파", entry=100, target=target, hi=98, extended=False)
+                self.assertEqual(r.decision(lot, limit, 249, 100, False, False), "1차 익절")
+                self.assertEqual(r.decision(lot, limit, 250, 100, False, False), "익절 보류")
+                lot["extended"] = True
+                self.assertIsNone(r.decision(lot, limit, 250, 100, False, False))
+                self.assertTrue(r.decision(lot, limit-D(".01"), 250, 100, False, False).endswith("수익 방어"))
+
     def test_worker_scanned_symbol_crosses_then_exits(self):
         client = Mock()
         day = pd.Timestamp('2026-12-07').date()

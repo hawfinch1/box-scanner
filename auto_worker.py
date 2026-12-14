@@ -148,7 +148,8 @@ class Scanner:
 
     def status_payload(self):
         with self.lock:
-            status = dict(self.stats, id=1, updated=pd.Timestamp.now(tz='UTC').isoformat())
+            status = dict(self.stats, id=1, updated=pd.Timestamp.now(tz='UTC').isoformat(),
+                          rules_version=rules.RULES_VERSION)
             rows = {row['symbol']: row.copy() for row in status.get('candidate_rows', [])}
             for symbol, quote in self.watched_quotes.items():
                 row = rows.get(symbol)

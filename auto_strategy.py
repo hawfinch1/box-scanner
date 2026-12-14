@@ -5,6 +5,9 @@ import pandas as pd
 import box
 from indicators import indicators
 
+TARGETS = (1.5, 2.0, 3.0, 3.5)
+RULES_VERSION = "lower-approach-no-stop-v2"
+
 
 def candidate(history, day, price, volume):
     # history is immutable, pre-filtered to sessions strictly before day.
@@ -46,7 +49,7 @@ def decision(lot, price, volume, prior_volume, volume_failed, last_session):
     if last_session:
         return '20거래일 만기'
     if lot['strategy'] != '상단 돌파':
-        if price <= D(str(lot['lo']))*D('.99'):
+        if lot['strategy'] == '하단 반등' and price <= D(str(lot['lo']))*D('.99'):
             return '하단 1% 이탈'
         return '박스 상단 도달' if price >= D(str(lot['hi'])) else None
     ratio = price/D(str(lot['entry']))
@@ -55,8 +58,9 @@ def decision(lot, price, volume, prior_volume, volume_failed, last_session):
     if price <= D(str(lot['hi'])):
         return '박스 재진입'
     if lot['extended']:
-        if ratio < D('1.03'):
-            return '3% 수익 방어'
+        floor = min(D('3'), D(str(lot['target'])))
+        if ratio < 1+floor/100:
+            return f'{floor:g}% 수익 방어'
         return '거래량 유지 실패' if volume_failed else None
     if ratio >= 1+D(str(lot['target']))/100:
         if volume is None or not prior_volume:
