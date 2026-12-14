@@ -192,5 +192,21 @@ assert.equal((await rpc("paper_force_trade",[closeSell])).id,closeSell.id);
 assert.equal((await db.query("select id from public.paper_cash_events where order_id=$1",[closeSell.id])).rows.length,1);
 assert.equal((await db.query("select closed from public.paper_auto_lots where id=$1",[underOldMinimum.order])).rows[0].closed,closeSell.id);
 assert.equal((await db.query("select quantity from public.paper_positions where symbol='TEST.O'")).rows.length,0);
+await db.exec("reset role");
+await db.exec(await fs.readFile(new URL("../sql/006_paper_auto_analysis.sql", import.meta.url), "utf8"));
+await role("authenticated", b);
+for (const target of [1.5,2,3,3.5]) {
+  await rpc("paper_auto_enable",[true,target]);
+  assert.equal(Number((await db.query("select target from public.paper_auto_config")).rows[0].target),target);
+}
+await assert.rejects(rpc("paper_auto_enable",[true,1]),/check constraint/);
+const history = await rpc("paper_auto_history",[]);
+assert.equal(history.filter(row=>row.id===closeSell.id).length,1);
+assert.equal(history.find(row=>row.id===closeSell.id).auto_quantity,3);
+assert.ok(history.every(row=>row.id!==forceBuy.id));
+await role("authenticated", a);
+assert.deepEqual(await rpc("paper_auto_history",[]),[]);
+await role("anon");
+await assert.rejects(rpc("paper_auto_history",[]),/permission denied/);
 await db.close();
-console.log("PostgreSQL checks passed, including forced liquidation at the previous close.");
+console.log("PostgreSQL checks passed, including private automatic-trade history and profit targets.");
