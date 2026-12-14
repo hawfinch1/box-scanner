@@ -12,10 +12,10 @@ import streamlit as st
 from exchange_calendars import get_calendar
 
 from paper_client import AccountClient, AccountError, configuration
-from paper_market import confirmed_prices, exchange_rate, next_order_date, sync_orders
+from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 14
+ACCOUNT_UI_VERSION = 15
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -415,29 +415,52 @@ def render_force_order(client, user_id, region, symbol, code, name, owned, quote
 
     side = st.radio("강제 주문 방향", ["buy", "sell"], horizontal=True, key="paper_force_side",
                     format_func=lambda value: "강제매수" if value == "buy" else "강제매도 · 전량 청산")
-    st.caption("자동매매 신호와 관계없이 최신 정규장 시세로 가상 체결합니다. 전량 청산에는 자동매매 보유분도 포함됩니다.")
+    st.caption("강제매도는 보유분 전체를 청산하며 자동매매 보유분도 포함합니다.")
+    live = bool(quote and quote.get("eligible"))
+    close = None
+    if side == "sell" and owned and not live:
+        try:
+            close = closed_market_quote(region, symbol)
+        except (requests.RequestException, ValueError, KeyError):
+            st.info("최근 확정 거래일 종가나 환율을 확인하지 못했습니다.")
+    if close:
+        price = f"{close['price']:,.0f}원" if region == "kr" else f"${close['price']:,.2f}"
+        total = close["price"] * close["rate"] * owned
+        st.info(f"장외 가상 청산 · {close['date']} 정규장 종가 {price} · 예상 매도금액 {total:,.0f}원")
     with st.form("paper_force_order"):
         quantity = st.number_input("매수 수량(주)", 1, 1000000, 1) if side == "buy" else owned
         if side == "sell":
             st.write(f"청산 수량 **{owned:,}주**")
         approved = st.checkbox(f"{name} ({code}) 가상 주문을 확인함")
         submitted = st.form_submit_button(
-            "강제매수 체결" if side == "buy" else "강제매도 체결",
-            disabled=not client.service_key or not user_id or quantity == 0 or not (quote and quote.get("eligible")),
+            "종가로 전량 청산" if close else ("강제매수 체결" if side == "buy" else "강제매도 체결"),
+            key=f"paper_close_{region}_{symbol}_{owned}_{close['observed_at']}_{close['price']}_{close['rate']}" if close else None,
+            disabled=not client.service_key or not user_id or quantity == 0 or not (live or close),
         )
-    if not (quote and quote.get("eligible")):
-        st.info("최신 정규장 시세를 확인하면 강제 주문을 실행할 수 있습니다.")
+    if not (live or close):
+        st.caption("최신 정규장 시세를 확인하면 장중 체결할 수 있습니다.")
     if not submitted:
         return
     if not approved:
         st.warning("가상 주문 확인에 체크해 주세요.")
         return
     try:
-        current = live_quote(region, symbol)
-        nonce = request_id("paper_force_request", (user_id, region, symbol, side, int(quantity)))
-        fill = intraday_fill_quote(
-            {"id": nonce, "region": region, "symbol": symbol, "order_kind": "market",
-             "placed_at": current["observed_at"]}, current)
+        order_terms = (user_id, region, symbol, side, int(quantity))
+        if close:
+            if closed_market_quote(region, symbol) != close:
+                st.warning("청산 기준이 바뀌었습니다. 가격과 기준일을 다시 확인해 주세요.")
+                return
+            order_terms += (close["observed_at"], close["price"], close["rate"])
+            nonce = request_id("paper_force_request", order_terms)
+            fill = {"p_price": str(close["price"]), "p_fx": str(close["rate"]),
+                    "p_fx_date": str(close["fx_date"]), "p_trade_date": str(close["date"]),
+                    "p_quote_at": close["observed_at"]}
+        else:
+            nonce = request_id("paper_force_request", order_terms)
+            current = live_quote(region, symbol)
+            fill = intraday_fill_quote(
+                {"id": nonce, "region": region, "symbol": symbol, "order_kind": "market",
+                 "placed_at": current["observed_at"]}, current)
         if fill is None:
             st.warning("새로운 정규장 시세를 확인하지 못했습니다.")
             return
@@ -446,6 +469,7 @@ def render_force_order(client, user_id, region, symbol, code, name, owned, quote
             "name": name, "side": side, "quantity": int(quantity),
             "price": fill["p_price"], "fx": fill["p_fx"], "fx_date": fill["p_fx_date"],
             "trade_date": fill["p_trade_date"], "quote_at": fill["p_quote_at"],
+            "at_previous_close": close is not None,
         }}, service=True)
     except (AccountError, requests.RequestException, ValueError, KeyError) as exc:
         st.warning(f"가상 강제 주문을 확인하지 못했습니다. {exc}")

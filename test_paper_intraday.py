@@ -1,9 +1,10 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from decimal import Decimal
 import pandas as pd
 
 from paper_intraday import parse_quote, intraday_fill_quote
+from paper_market import closed_market_quote
 
 
 class IntradayTests(unittest.TestCase):
@@ -58,3 +59,21 @@ class IntradayTests(unittest.TestCase):
         result=intraday_fill_quote(order,q,now,fx)
         fx.assert_called_once_with(pd.Timestamp('2026-11-29').date())
         self.assertEqual(result['p_fx'],'1300')
+
+    @patch("paper_market.exchange_rate")
+    @patch("box.fetch_us")
+    def test_weekend_close_liquidation_uses_friday_confirmed_close(self, fetch, exchange_rate):
+        fetch.return_value = pd.DataFrame({"Close": [48.37]}, index=pd.to_datetime(["2026-12-11"]))
+        exchange_rate.return_value = Decimal("1322.24"), pd.Timestamp("2026-12-10").date()
+        quote = closed_market_quote("us", "CSX.O", pd.Timestamp("2026-12-14T00:20Z"))
+        self.assertEqual(quote["price"], Decimal("48.37"))
+        self.assertEqual(quote["observed_at"], "2026-12-11T21:00:00+00:00")
+        exchange_rate.assert_called_once_with(pd.Timestamp("2026-12-10").date())
+        self.assertIsNone(closed_market_quote("us", "CSX.O", pd.Timestamp("2026-12-14T15:00Z")))
+        fetch.assert_called_once()
+
+    @patch("box.fetch_us")
+    def test_missing_latest_confirmed_close_does_not_use_older_price(self, fetch):
+        fetch.return_value = pd.DataFrame({"Close": [47.20]}, index=pd.to_datetime(["2026-12-10"]))
+        with self.assertRaisesRegex(ValueError, "최근 확정 거래일"):
+            closed_market_quote("us", "CSX.O", pd.Timestamp("2026-12-14T00:20Z"))

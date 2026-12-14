@@ -8,6 +8,7 @@ import requests
 from exchange_calendars import get_calendar
 
 import box
+from paper_portfolio import positive
 
 
 def next_order_date(order):
@@ -17,17 +18,40 @@ def next_order_date(order):
     return calendar.date_to_session(placed + dt.timedelta(days=1), direction="next").date()
 
 
-def confirmed_prices(region, symbol, days=300):
+def confirmed_prices(region, symbol, days=300, *, now=None):
     fetch = box.fetch_krx if region == "kr" else box.fetch_us
     frame = fetch(symbol, days)
     if frame is None or frame.empty:
         raise ValueError("종목 시세를 받지 못했습니다.")
-    provisional = box.provisional_date(region)
+    provisional = box.provisional_date(region, now=now)
     if provisional:
         frame = frame.loc[frame.index.date < provisional]
     if frame.empty:
         raise ValueError("확정 시세가 없습니다.")
     return frame
+
+
+def closed_market_quote(region, symbol, now=None):
+    """장외 청산에는 가장 최근 확정 거래일의 종가만 사용한다."""
+    now = pd.Timestamp(now or dt.datetime.now(dt.timezone.utc))
+    tz = ZoneInfo("Asia/Seoul" if region == "kr" else "America/New_York")
+    calendar = get_calendar("XKRX" if region == "kr" else "XNYS")
+    today = now.tz_convert(tz).date()
+    session = calendar.date_to_session(today, direction="previous")
+    if calendar.session_open(session) <= now < calendar.session_close(session):
+        return None
+    provisional = box.provisional_date(region, now=now)
+    if now < calendar.session_close(session) or (provisional and session.date() >= provisional):
+        session = calendar.previous_session(session)
+    frame = confirmed_prices(region, symbol, days=15, now=now)
+    if session not in frame.index:
+        raise ValueError("최근 확정 거래일 종가를 확인할 수 없습니다.")
+    price = positive(frame.at[session, "Close"])
+    date = session.date()
+    rate, fx_date = (exchange_rate(date - dt.timedelta(days=1)) if region == "us"
+                     else (Decimal(1), date))
+    return {"date": date, "price": price, "rate": rate, "fx_date": fx_date,
+            "observed_at": calendar.session_close(session).isoformat()}
 
 
 def exchange_rate(date):
