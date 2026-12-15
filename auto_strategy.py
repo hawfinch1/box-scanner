@@ -6,7 +6,9 @@ import box
 from indicators import indicators
 
 TARGETS = (1.5, 2.0, 3.0, 3.5)
-RULES_VERSION = "lower-approach-no-stop-v2"
+RULES_VERSION = "lower-rebound-wick-v3"
+
+LOWER_CONFIRMATION = D('1.005')
 
 
 def candidate(history, day, price, volume):
@@ -22,7 +24,12 @@ def candidate(history, day, price, volume):
     found = box.detect_box(frame, box.BoxParams(min_days=30, max_days=120, max_width_pct=15,
                            min_touches=3, min_daily_vol_pct=.3))
     if found and found['avg_value'] >= 5_000_000:
-        return found['lower'], found['upper']
+        lower, upper = found['lower'], found['upper']
+        completed = history.loc[history.index >= pd.Timestamp(found['start'])]
+        # The live bar is used for the close-based scan, never as a confirmed wick.
+        wicks = completed.Low[(completed.Low > 0) & (completed.Low < lower)
+                              & (completed.Low < completed[['Open', 'Close']].min(axis=1))]
+        return lower, upper, wicks.min() if not wicks.empty else None
 
 
 def trends(history):
@@ -34,15 +41,17 @@ def trends(history):
     return upper, lower
 
 
-def entries(previous, price, lo, hi, flags):
+def entries(previous, price, lo, hi, flags, rebound_low):
     upper, lower = flags
     if upper and previous < hi*D('1.02') <= price:
         yield '상단 돌파'
-    line = lo*D('1.005')
+    line = lo*LOWER_CONFIRMATION
     if lower and previous > line >= price > lo:
         yield '하단 접근'
-    if lower and lo < previous <= line <= price and previous < price:
-        yield '하단 반등'
+    if lower and rebound_low is not None:
+        rebound_line = rebound_low*LOWER_CONFIRMATION
+        if rebound_low <= previous < rebound_line <= price < hi:
+            yield '하단 반등'
 
 
 def decision(lot, price, volume, prior_volume, volume_failed, last_session):

@@ -10,12 +10,20 @@ import auto_worker as w
 
 class StrategyRules(unittest.TestCase):
     def test_confirmed_day_and_live_append(self):
-        history=pd.DataFrame({'Close':[100.]*121,'Volume':[90000]*121},index=pd.bdate_range('2026-01-01',periods=121))
+        history=pd.DataFrame({'Close':100.,'Open':100.,'High':103.,'Low':100.,'Volume':90000},
+                             index=pd.bdate_range('2026-01-01',periods=121))
+        history.loc[history.index[-31], 'Low'] = 80
+        history.loc[history.index[-5], ['Open','Low']] = [90,90]  # No lower wick.
+        history.loc[history.index[-3], 'Low'] = 97
         day=history.index[-1]+pd.Timedelta(days=1)
-        with patch.object(r.box,'detect_box',return_value={'avg_value':5000000,'lower':98,'upper':102}) as detect:
-            self.assertEqual(r.candidate(history,day,101.,100), (98,102))
-            self.assertEqual(detect.call_args.args[0].Close.iloc[-1],101.)
+        found = {'avg_value':5000000,'lower':98,'upper':102,'start':history.index[-29].date()}
+        with patch.object(r.box,'detect_box',return_value=found) as detect:
+            self.assertEqual(r.candidate(history,day,96.,100), (98,102,97))
+            self.assertTrue(detect.call_args.args[1].use_close)
+            self.assertEqual(detect.call_args.args[0].Close.iloc[-1],96.)
             self.assertTrue((history.Close==100.).all())
+            history.loc[history.index[-3], 'Low'] = 100
+            self.assertEqual(r.candidate(history,day,96.,100), (98,102,None))
 
     def test_daily_volume_after_extension(self):
         frame=pd.DataFrame({'Volume':[100,300,100,70,69]},index=pd.bdate_range('2026-11-30',periods=5))
@@ -23,14 +31,18 @@ class StrategyRules(unittest.TestCase):
         self.assertFalse(w.final_volume_failed(lot,frame,'2026-12-04'))
         self.assertTrue(w.final_volume_failed(lot,frame,'2026-12-07'))
 
-    def entry(self, before, now):
-        return list(r.entries(D(before),D(now),D('100'),D('110'),(True,True)))
+    def entry(self, before, now, wick=D('98')):
+        return list(r.entries(D(before),D(now),D('100'),D('110'),(True,True),wick))
 
     def test_crossings(self):
         self.assertEqual(self.entry('112.19','112.20'),['상단 돌파'])
         self.assertEqual(self.entry('101','100.5'),['하단 접근'])
-        self.assertEqual(self.entry('100.1','100.5'),['하단 반등'])
-        self.assertEqual(self.entry('100.5','100.51'),['하단 반등'])
+        self.assertEqual(self.entry('98','98.49'),['하단 반등'])
+        self.assertFalse(self.entry('100.1','100.5'))
+        self.assertFalse(self.entry('98.49','98.51'))
+        self.assertFalse(self.entry('97.99','98.49'))
+        self.assertFalse(self.entry('98','98.49',None))
+        self.assertFalse(self.entry('98','110'))
         self.assertFalse(self.entry('100.5','100.5'))
         self.assertFalse(self.entry('101','100'))
         self.assertFalse(self.entry('100','100.5'))
@@ -81,7 +93,7 @@ class StrategyRules(unittest.TestCase):
             with patch.object(w.box, 'list_nasdaq', return_value=listing), \
                     patch.object(w.box, 'fetch_many', return_value={symbol: history}), \
                     patch.object(w, 'bulk_quotes', return_value=first_quote), \
-                    patch.object(r, 'candidate', return_value=(100, 110)), \
+                    patch.object(r, 'candidate', return_value=(100, 110, 98)), \
                     patch.object(r, 'trends', return_value=(True, True)):
                 scanner.scan(day)
                 self.assertEqual(scanner.stats['candidate_rows'][0]['code'], 'AAPL')
@@ -120,3 +132,17 @@ class StrategyRules(unittest.TestCase):
         sell = client.rpc.call_args.args[1]['p']
         self.assertEqual((sell['side'], sell['lot'], sell['reason']),
                          ('sell', buy['order'], '박스 재진입'))
+
+        records['paper_auto_lots'] = []
+        cfg['enabled'] = True
+        client.rpc.reset_mock()
+        tick('97.99', 3)
+        tick('98.00', 4)
+        tick('98.49', 5)
+        client.rpc.assert_not_called()
+        tick('98.00', 6)
+        tick('98.49', 7)
+        client.rpc.assert_called_once()
+        rebound = client.rpc.call_args.args[1]['p']
+        self.assertEqual((rebound['strategy'], rebound['lo'], rebound['hi']),
+                         ('하단 반등', '98', '110'))

@@ -11,12 +11,12 @@ import requests
 import streamlit as st
 from exchange_calendars import get_calendar
 
-from auto_strategy import TARGETS
+from auto_strategy import LOWER_CONFIRMATION, TARGETS
 from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 16
+ACCOUNT_UI_VERSION = 17
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -721,10 +721,12 @@ def render_auto_scan(client, enabled):
                    f"현재 조건 충족 {row['candidates']}종목 · {row['elapsed']}초")
     snapshots = row.get("candidate_rows") or []
     if snapshots:
+        st.caption("하단 접근은 종가 박스 하단, 하단 반등은 같은 박스의 확정 일봉 아래꼬리 저가를 기준으로 봅니다.")
         price_column = st.column_config.NumberColumn(format="$%.2f")
         st.dataframe([_auto_watch_row(snapshot, now, connected and market_open and scan_current, enabled)
                       for snapshot in snapshots], hide_index=True, column_config={
-                          label: price_column for label in ("관측가", "고정 하단", "고정 상단", "상단 매수 기준", "하단 매수 기준")
+                          label: price_column for label in ("관측가", "고정 하단", "고정 상단", "상단 매수 기준",
+                                                           "하단 접근 기준", "아래꼬리 하단", "반등 확인선")
                       })
     else:
         st.info("최근 스캔에서 등록된 감시 후보가 없습니다." if scan_at is not None
@@ -766,7 +768,9 @@ def _auto_watch_row(snapshot, now, scanning, enabled):
     price, low, high = snapshot.get("price"), snapshot["lower"], snapshot["upper"]
     observed = snapshot.get("observed_at")
     upper = float(Decimal(str(high)) * Decimal("1.02")) if snapshot["upper_ready"] else None
-    lower = float(Decimal(str(low)) * Decimal("1.005")) if snapshot["lower_ready"] else None
+    lower = float(Decimal(str(low)) * LOWER_CONFIRMATION) if snapshot["lower_ready"] else None
+    wick = snapshot.get("rebound_low")
+    rebound = float(Decimal(str(wick)) * LOWER_CONFIRMATION) if wick is not None and snapshot["lower_ready"] else None
     if not scanning:
         state = "최근 스캔 참고"
     elif not enabled:
@@ -781,7 +785,8 @@ def _auto_watch_row(snapshot, now, scanning, enabled):
             "박스": "최근 스캔 충족" if snapshot.get("candidate", True) else "등록 후 추적 중",
             "관측가": price, "고정 하단": low, "고정 상단": high, "상단 매수 기준": upper,
             "상단 기준까지(%)": round((upper / price - 1) * 100, 2) if upper and price else None,
-            "하단 매수 기준": lower, "상태": state, "관측 시각(KST)": _auto_kst(observed)}
+            "하단 접근 기준": lower, "아래꼬리 하단": wick, "반등 확인선": rebound,
+            "상태": state, "관측 시각(KST)": _auto_kst(observed)}
 
 
 def _auto_lot_row(lot, quote, calendar, session, now):
