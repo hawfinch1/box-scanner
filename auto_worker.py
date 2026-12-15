@@ -104,9 +104,10 @@ class Scanner:
                     db.execute('create table if not exists boxes(day text,symbol text,params text,primary key(day,symbol))')
                     db.execute('delete from boxes where day<>?',(str(day),))
                     for symbol, raw_params in db.execute('select symbol,params from boxes where day=?',(str(day),)):
-                        lo, hi, flags = json.loads(raw_params)
+                        lo, hi, flags, *wick = json.loads(raw_params)
                         if symbol in frames:
-                            self.watch[symbol] = Decimal(lo), Decimal(hi), flags
+                            self.watch[symbol] = (Decimal(lo), Decimal(hi), flags,
+                                                  Decimal(wick[0]) if wick and wick[0] is not None else None)
             LOG.info('prepared universe=%d histories=%d', len(self.names), len(frames))
 
     def scan(self, day):
@@ -121,8 +122,9 @@ class Scanner:
             bounds = rules.candidate(frame, day, float(q['price']), q['volume'])
             if bounds:
                 if key not in self.watch:
-                    lo, hi = bounds
-                    found[key] = Decimal(str(lo)), Decimal(str(hi)), rules.trends(frame)
+                    lo, hi, wick = bounds
+                    rebound_low = Decimal(str(wick)) if wick is not None else None
+                    found[key] = Decimal(str(lo)), Decimal(str(hi)), rules.trends(frame), rebound_low
                 else:
                     found[key] = self.watch[key]
         with self.lock:
@@ -130,18 +132,20 @@ class Scanner:
             with closing(sqlite3.connect(self.state_path)) as db, db:
                 for key, value in found.items():
                     if key not in self.watch:
-                        lo, hi, flags = value
+                        lo, hi, flags, rebound_low = value
                         db.execute('insert or ignore into boxes values(?,?,?)',
-                                   (str(day),key,json.dumps([str(lo),str(hi),flags])))
+                                   (str(day),key,json.dumps([str(lo),str(hi),flags,
+                                                           str(rebound_low) if rebound_low is not None else None])))
                         self.watch[key] = value
             self.stats = dict(scan_at=pd.Timestamp.now(tz='UTC').isoformat(),universe=len(self.names),
                               fresh=len(quotes),candidates=len(found),elapsed=round(time.monotonic()-started,2),
                               candidate_rows=[
                                   {'symbol': symbol, 'code': self.names[symbol]['Code'],
                                    'name': self.names[symbol]['Name'], 'lower': float(lo), 'upper': float(hi),
+                                   'rebound_low': float(rebound_low) if rebound_low is not None else None,
                                    'upper_ready': bool(flags[0]), 'lower_ready': bool(flags[1]),
                                    'candidate': symbol in found, **display_quote(quotes.get(symbol))}
-                                  for symbol, (lo, hi, flags) in sorted(self.watch.items())
+                                  for symbol, (lo, hi, flags, rebound_low) in sorted(self.watch.items())
                               ])
         LOG.info('scan universe=%d histories=%d fresh=%d candidates=%d watched=%d',
                  len(self.names),len(self.frames),len(quotes),len(found),len(self.watch))
@@ -235,7 +239,12 @@ def watch_tick(client, scanner, previous):
     def trade(uid, symbol, strategy, side, why, lot=None):
         q = quotes[symbol]
         ident = uuid.uuid5(uuid.NAMESPACE_URL,'|'.join([uid,symbol,strategy,side,q['observed_at']]))
-        lo,hi = (lot['lo'],lot['hi']) if lot else watch[symbol][:2]
+        if lot:
+            lo, hi = lot['lo'], lot['hi']
+        else:
+            lo, hi, _, rebound_low = watch[symbol]
+            if strategy == '하단 반등':
+                lo = rebound_low
         name = names.get(symbol,{})
         payload = dict(user=uid,order=str(ident),symbol=symbol,code=name.get('Code',symbol.split('.')[0]),
                        name=name.get('Name',symbol),strategy=strategy,side=side,price=str(q['price']),
@@ -270,7 +279,7 @@ def watch_tick(client, scanner, previous):
             if key[0]==uid and key[1]!=config['changed_at']:
                 del previous[key]
         marked = False
-        for sym,(lo,hi,flags) in watch.items():
+        for sym,(lo,hi,flags,rebound_low) in watch.items():
             q = quotes.get(sym)
             if not q or pd.Timestamp(q['observed_at']) <= pd.Timestamp(config['changed_at']):
                 continue
@@ -279,12 +288,13 @@ def watch_tick(client, scanner, previous):
             if before and q['observed_at'] <= before[0]:
                 continue
             rebound_allowed = before[2] if before else True
-            if q['price'] <= lo:
-                rebound_allowed = False
-            elif q['price'] > lo*Decimal('1.005'):
-                rebound_allowed = True
+            if rebound_low is not None:
+                if q['price'] < rebound_low:
+                    rebound_allowed = False
+                elif q['price'] >= rebound_low*rules.LOWER_CONFIRMATION:
+                    rebound_allowed = True
             if before:
-                for strategy in rules.entries(before[1],q['price'],lo,hi,flags):
+                for strategy in rules.entries(before[1],q['price'],lo,hi,flags,rebound_low):
                     if strategy=='하단 반등' and not before[2]:
                         continue
                     if (uid,sym,strategy) in occupied:
@@ -297,7 +307,8 @@ def watch_tick(client, scanner, previous):
                                 marks[mark_key] = str(Decimal(str(closed_mark(region,symbol,today))) *
                                                       (fx if region=='us' else 1))
                         marked = True
-                    trade(uid,sym,strategy,'buy',strategy+' 매수')
+                    reason = '하단 반등 매수 · 아래꼬리 기준' if strategy == '하단 반등' else strategy+' 매수'
+                    trade(uid,sym,strategy,'buy',reason)
             previous[key] = (q['observed_at'],q['price'],rebound_allowed)
 
 
