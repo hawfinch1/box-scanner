@@ -9,8 +9,12 @@ import streamlit as st
 import box
 import history_cases
 import outcomes
+import auto_strategy
+if getattr(auto_strategy, "RULES_VERSION", None) != "lower-rebound-wick-v3":
+    import importlib
+    importlib.reload(auto_strategy)
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 17:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 18:
     import importlib
     import paper_market
     import paper_client

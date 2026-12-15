@@ -16,7 +16,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 17
+ACCOUNT_UI_VERSION = 18
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -720,8 +720,8 @@ def render_auto_scan(client, enabled):
         st.caption(f"최근 스캔 {_auto_kst(scan_at)} KST · 최신 시세 {row['fresh']}/{row['universe']}종목 · "
                    f"현재 조건 충족 {row['candidates']}종목 · {row['elapsed']}초")
     snapshots = row.get("candidate_rows") or []
+    st.caption("하단 접근은 종가 박스 하단, 하단 반등은 같은 박스의 확정 일봉 아래꼬리 저가를 기준으로 봅니다.")
     if snapshots:
-        st.caption("하단 접근은 종가 박스 하단, 하단 반등은 같은 박스의 확정 일봉 아래꼬리 저가를 기준으로 봅니다.")
         price_column = st.column_config.NumberColumn(format="$%.2f")
         st.dataframe([_auto_watch_row(snapshot, now, connected and market_open and scan_current, enabled)
                       for snapshot in snapshots], hide_index=True, column_config={
