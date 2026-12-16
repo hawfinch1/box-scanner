@@ -32,11 +32,11 @@ class StrategyRules(unittest.TestCase):
         self.assertTrue(w.final_volume_failed(lot,frame,'2026-12-07'))
 
     def entry(self, before, now, wick=D('98')):
-        return list(r.entries(D(before),D(now),D('100'),D('110'),(True,True),wick))
+        return list(r.entries(D(before),D(now),D('110'),(True,True),wick))
 
     def test_crossings(self):
         self.assertEqual(self.entry('112.19','112.20'),['상단 돌파'])
-        self.assertEqual(self.entry('101','100.5'),['하단 접근'])
+        self.assertFalse(self.entry('101','100.5'))
         self.assertEqual(self.entry('98','98.49'),['하단 반등'])
         self.assertFalse(self.entry('100.1','100.5'))
         self.assertFalse(self.entry('98.49','98.51'))
@@ -136,12 +136,14 @@ class StrategyRules(unittest.TestCase):
         records['paper_auto_lots'] = []
         cfg['enabled'] = True
         client.rpc.reset_mock()
-        tick('97.99', 3)
-        tick('98.00', 4)
-        tick('98.49', 5)
+        tick('100.5', 3)
         client.rpc.assert_not_called()
-        tick('98.00', 6)
-        tick('98.49', 7)
+        tick('97.99', 4)
+        tick('98.00', 5)
+        tick('98.49', 6)
+        client.rpc.assert_not_called()
+        tick('98.00', 7)
+        tick('98.49', 8)
         client.rpc.assert_called_once()
         rebound = client.rpc.call_args.args[1]['p']
         self.assertEqual((rebound['strategy'], rebound['lo'], rebound['hi']),

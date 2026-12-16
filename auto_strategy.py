@@ -6,7 +6,7 @@ import box
 from indicators import indicators
 
 TARGETS = (1.5, 2.0, 3.0, 3.5)
-RULES_VERSION = "lower-rebound-wick-v3"
+RULES_VERSION = "breakout-and-wick-rebound-v4"
 
 LOWER_CONFIRMATION = D('1.005')
 
@@ -41,14 +41,11 @@ def trends(history):
     return upper, lower
 
 
-def entries(previous, price, lo, hi, flags, rebound_low):
-    upper, lower = flags
+def entries(previous, price, hi, flags, rebound_low):
+    upper, rebound_ready = flags
     if upper and previous < hi*D('1.02') <= price:
         yield '상단 돌파'
-    line = lo*LOWER_CONFIRMATION
-    if lower and previous > line >= price > lo:
-        yield '하단 접근'
-    if lower and rebound_low is not None:
+    if rebound_ready and rebound_low is not None:
         rebound_line = rebound_low*LOWER_CONFIRMATION
         if rebound_low <= previous < rebound_line <= price < hi:
             yield '하단 반등'
