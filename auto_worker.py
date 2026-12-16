@@ -279,7 +279,7 @@ def watch_tick(client, scanner, previous):
             if key[0]==uid and key[1]!=config['changed_at']:
                 del previous[key]
         marked = False
-        for sym,(lo,hi,flags,rebound_low) in watch.items():
+        for sym,(_,hi,flags,rebound_low) in watch.items():
             q = quotes.get(sym)
             if not q or pd.Timestamp(q['observed_at']) <= pd.Timestamp(config['changed_at']):
                 continue
@@ -294,7 +294,7 @@ def watch_tick(client, scanner, previous):
                 elif q['price'] >= rebound_low*rules.LOWER_CONFIRMATION:
                     rebound_allowed = True
             if before:
-                for strategy in rules.entries(before[1],q['price'],lo,hi,flags,rebound_low):
+                for strategy in rules.entries(before[1],q['price'],hi,flags,rebound_low):
                     if strategy=='하단 반등' and not before[2]:
                         continue
                     if (uid,sym,strategy) in occupied:
