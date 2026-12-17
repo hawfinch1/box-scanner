@@ -6,7 +6,7 @@ import box
 from indicators import indicators
 
 TARGETS = (1.5, 2.0, 3.0, 3.5)
-RULES_VERSION = "breakout-and-wick-rebound-v4"
+RULES_VERSION = "rebound-confirmed-1r-v5"
 
 LOWER_CONFIRMATION = D('1.005')
 
@@ -41,22 +41,45 @@ def trends(history):
     return upper, lower
 
 
-def entries(previous, price, hi, flags, rebound_low):
-    upper, rebound_ready = flags
-    if upper and previous < hi*D('1.02') <= price:
-        yield '상단 돌파'
-    if rebound_ready and rebound_low is not None:
-        rebound_line = rebound_low*LOWER_CONFIRMATION
-        if rebound_low <= previous < rebound_line <= price < hi:
-            yield '하단 반등'
+def rebound_signal(before, minute, price, high, low):
+    """Confirm two consecutive minutes using the last observed price in each."""
+    line = low * LOWER_CONFIRMATION
+    if before is None:
+        return (minute, price, low <= price < line, 0), False
+    last_minute, last_price, armed, closes = before
+    if price < low:
+        return (minute, price, False, 0), False
+    if price < line:
+        return (minute, price, True, 0), False
+    if minute == last_minute:
+        return (minute, price, armed, closes), False
+    consecutive = minute - last_minute == pd.Timedelta(minutes=1)
+    closes = (closes + 1 if last_price >= line else 0) if armed and consecutive else 0
+    if not consecutive or closes >= 2:
+        return (minute, price, False, 0), consecutive and closes == 2 and price < high
+    return (minute, price, armed, closes), False
 
 
-def decision(lot, price, volume, prior_volume, volume_failed, last_session):
+def rebound_levels(lot):
+    entry = D(str(lot['entry']))
+    stop = D(str(lot['lo'])) * D('.99')
+    risk = entry - stop
+    return stop, entry + risk/2, entry + risk
+
+
+def decision(lot, price, volume, prior_volume, volume_failed, last_session, sessions=None):
     if last_session:
         return '20거래일 만기'
     if lot['strategy'] != '상단 돌파':
         if lot['strategy'] == '하단 반등' and price <= D(str(lot['lo']))*D('.99'):
             return '하단 1% 이탈'
+        if lot['strategy'] == '하단 반등' and lot.get('rebound_half_r') is not None:
+            _, _, take_profit = rebound_levels(lot)
+            if price >= take_profit:
+                return '+1R 전량 익절'
+            if sessions is not None and sessions > 3 and not lot['rebound_half_r']:
+                return '3거래일 +0.5R 미도달'
+            return None
         return '박스 상단 도달' if price >= D(str(lot['hi'])) else None
     ratio = price/D(str(lot['entry']))
     if ratio >= D('1.10'):

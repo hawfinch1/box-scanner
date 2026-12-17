@@ -208,5 +208,22 @@ await role("authenticated", a);
 assert.deepEqual(await rpc("paper_auto_history",[]),[]);
 await role("anon");
 await assert.rejects(rpc("paper_auto_history",[]),/permission denied/);
+await db.exec("reset role");
+await db.exec(await fs.readFile(new URL("../sql/007_confirmed_rebound.sql", import.meta.url), "utf8"));
+await db.query("update public.paper_auto_config set enabled=true,changed_at='2026-12-13' where user_id=$1",[b]);
+const rebound = {...auto,order:crypto.randomUUID(),strategy:"하단 반등",confirmed_rebound:true,
+  at:"2026-12-14T15:00:00Z",fx_day:"2026-12-11",marks:{"us:BASE.O":"1000000"}};
+const fillDef = (await db.query("select pg_get_functiondef('public.paper_fill_order(uuid,numeric,numeric,date,date,timestamptz)'::regprocedure) as src")).rows[0].src;
+await db.exec(fillDef.replaceAll("'2026-12-14T00:20:00Z'::timestamptz","'2026-12-14T15:00:00Z'::timestamptz"));
+await role("service_role");
+await rpc("paper_auto_trade",[rebound]);
+const reboundLot = (await db.query("select qty,rebound_half_r from public.paper_auto_lots where id=$1",[rebound.order])).rows[0];
+assert.equal(reboundLot.rebound_half_r,false);
+const priorCloseExit = {...rebound,order:crypto.randomUUID(),side:"sell",lot:rebound.order,
+  at:"2026-12-14T21:00:00Z",previous_close:true,reason:"전략 변경 전 보유분 청산"};
+await rpc("paper_auto_trade",[priorCloseExit]);
+await rpc("paper_auto_trade",[priorCloseExit]);
+assert.equal((await db.query("select closed from public.paper_auto_lots where id=$1",[rebound.order])).rows[0].closed,priorCloseExit.order);
+assert.equal((await db.query("select id from public.paper_cash_events where order_id=$1",[priorCloseExit.order])).rows.length,1);
 await db.close();
 console.log("PostgreSQL checks passed, including private automatic-trade history and profit targets.");
