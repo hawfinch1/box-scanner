@@ -10,11 +10,11 @@ import box
 import history_cases
 import outcomes
 import auto_strategy
-if getattr(auto_strategy, "RULES_VERSION", None) != "breakout-and-wick-rebound-v4":
+if getattr(auto_strategy, "RULES_VERSION", None) != "rebound-confirmed-1r-v5":
     import importlib
     importlib.reload(auto_strategy)
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 19:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 20:
     import importlib
     import paper_market
     import paper_client

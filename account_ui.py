@@ -11,12 +11,12 @@ import requests
 import streamlit as st
 from exchange_calendars import get_calendar
 
-from auto_strategy import LOWER_CONFIRMATION, TARGETS
+from auto_strategy import LOWER_CONFIRMATION, TARGETS, rebound_levels
 from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 19
+ACCOUNT_UI_VERSION = 20
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -695,7 +695,7 @@ def render_auto_scan(client, enabled):
     try:
         status = client.rows("paper_auto_status")
         lots = client.rows("paper_auto_lots", params={"closed": "is.null", "order": "bought.desc",
-                           "select": "symbol,strategy,entry,qty,bought,lo,hi,extended,target"})
+                           "select": "symbol,strategy,entry,qty,bought,lo,hi,extended,target,rebound_half_r"})
     except AccountError as exc:
         st.warning(str(exc))
         return
@@ -720,7 +720,7 @@ def render_auto_scan(client, enabled):
         st.caption(f"최근 스캔 {_auto_kst(scan_at)} KST · 최신 시세 {row['fresh']}/{row['universe']}종목 · "
                    f"현재 조건 충족 {row['candidates']}종목 · {row['elapsed']}초")
     snapshots = row.get("candidate_rows") or []
-    st.caption("하단 반등은 종가로 탐지한 박스 안에서 확정 일봉의 가장 낮은 아래꼬리를 기준으로 봅니다.")
+    st.caption("하단 반등은 아래꼬리 확인선 위에서 관측 시세 기준 1분봉 2개가 마감되면 매수합니다.")
     if snapshots:
         price_column = st.column_config.NumberColumn(format="$%.2f")
         st.dataframe([_auto_watch_row(snapshot, now, connected and market_open and scan_current, enabled)
@@ -811,6 +811,11 @@ def _auto_lot_row(lot, quote, calendar, session, now):
         threshold = f"${float(lot['hi']):,.2f} 박스 재진입 · +10% 익절"
         floor = min(3.0, float(lot["target"]))
         threshold += f" · +{floor:g}% 아래 또는 거래량 유지 실패" if lot["extended"] else f" · +{lot['target']}%에서 거래량 확인"
+    elif lot["strategy"] == "하단 반등" and lot.get("rebound_half_r") is not None:
+        stop, half_r, take_profit = rebound_levels(lot)
+        threshold = f"${take_profit:,.2f} +1R 익절 · ${stop:,.2f} 손절"
+        if not lot["rebound_half_r"]:
+            threshold += f" · 3거래일 내 ${half_r:,.2f} 미도달 시 다음 정규장 청산"
     else:
         threshold = f"${float(lot['hi']):,.2f} 상단 도달"
         if lot["strategy"] == "하단 반등":

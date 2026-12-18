@@ -226,7 +226,9 @@ def watch_tick(client, scanner, previous):
         frames = scanner.frames if valid else {}
     if closing is not None:
         watch = {}
-        lots = [l for l in lots if len(CAL.sessions_in_range(l['bought'],today))>=20]
+        lots = [l for l in lots if len(CAL.sessions_in_range(l['bought'],today))>=20
+                or (l.get('rebound_half_r') is False and
+                    len(CAL.sessions_in_range(l['bought'],today)) <= 3)]
     quotes = bulk_quotes(set(watch) | {l['symbol'] for l in lots}, closing)
     with scanner.lock:
         if scanner.day in (None, today):
@@ -250,6 +252,7 @@ def watch_tick(client, scanner, previous):
                        name=name.get('Name',symbol),strategy=strategy,side=side,price=str(q['price']),
                        at=q['observed_at'],fx=str(fx),fx_day=str(fx_day),lo=str(lo),hi=str(hi),
                        lot=lot['id'] if lot else None,reason=why,closing=closing is not None,
+                       confirmed_rebound=side=='buy' and strategy=='하단 반등',
                        marks=marks if side=='buy' else {})
         client.rpc('paper_auto_trade',{'p':payload},service=True)
 
@@ -263,9 +266,18 @@ def watch_tick(client, scanner, previous):
         sessions = len(CAL.sessions_in_range(lot['bought'],today))
         close = CAL.session_close(pd.Timestamp(today))
         due = sessions>20 or (sessions==20 and now >= close)
+        if lot.get('rebound_half_r') is False and sessions <= 3:
+            _, half_r, _ = rules.rebound_levels(lot)
+            if q['price'] >= half_r:
+                client.request('PATCH','/rest/v1/paper_auto_lots',
+                               params={'id':'eq.'+lot['id'],'closed':'is.null','rebound_half_r':'eq.false'},
+                               data={'rebound_half_r':True},service=True)
+                lot['rebound_half_r'] = True
+        if closing is not None and not due:
+            continue
         previous_volume = int(frame.Volume.iloc[-1]) if frame is not None else None
         why = rules.decision(lot,q['price'],q['volume'],previous_volume,
-                             final_volume_failed(lot,frame,today),due)
+                             final_volume_failed(lot,frame,today),due,sessions)
         if why=='익절 보류':
             client.request('PATCH','/rest/v1/paper_auto_lots',params={'id':'eq.'+lot['id'],'extended':'eq.false'},
                            data={'extended':True,'extended_day':str(today)},service=True)
@@ -279,7 +291,7 @@ def watch_tick(client, scanner, previous):
             if key[0]==uid and key[1]!=config['changed_at']:
                 del previous[key]
         marked = False
-        for sym,(_,hi,flags,rebound_low) in watch.items():
+        for sym,(_,hi,(upper_ready,rebound_ready),rebound_low) in watch.items():
             q = quotes.get(sym)
             if not q or pd.Timestamp(q['observed_at']) <= pd.Timestamp(config['changed_at']):
                 continue
@@ -287,15 +299,15 @@ def watch_tick(client, scanner, previous):
             before = previous.get(key)
             if before and q['observed_at'] <= before[0]:
                 continue
-            rebound_allowed = before[2] if before else True
-            if rebound_low is not None:
-                if q['price'] < rebound_low:
-                    rebound_allowed = False
-                elif q['price'] >= rebound_low*rules.LOWER_CONFIRMATION:
-                    rebound_allowed = True
-            if before:
-                for strategy in rules.entries(before[1],q['price'],hi,flags,rebound_low):
-                    if strategy=='하단 반등' and not before[2]:
+            rebound_state, rebound = None, False
+            if rebound_ready and rebound_low is not None:
+                minute = pd.Timestamp(q['observed_at']).floor('min')
+                rebound_state, rebound = rules.rebound_signal(before[2] if before else None,
+                                                              minute,q['price'],hi,rebound_low)
+            upper = bool(before and upper_ready and before[1] < hi*Decimal('1.02') <= q['price'])
+            if upper or rebound:
+                for strategy, triggered in (('상단 돌파',upper),('하단 반등',rebound)):
+                    if not triggered:
                         continue
                     if (uid,sym,strategy) in occupied:
                         continue
@@ -307,9 +319,9 @@ def watch_tick(client, scanner, previous):
                                 marks[mark_key] = str(Decimal(str(closed_mark(region,symbol,today))) *
                                                       (fx if region=='us' else 1))
                         marked = True
-                    reason = '하단 반등 매수 · 아래꼬리 기준' if strategy == '하단 반등' else strategy+' 매수'
+                    reason = '하단 반등 매수 · 아래꼬리 기준 · 1분봉 2개 확인' if strategy == '하단 반등' else strategy+' 매수'
                     trade(uid,sym,strategy,'buy',reason)
-            previous[key] = (q['observed_at'],q['price'],rebound_allowed)
+            previous[key] = (q['observed_at'],q['price'],rebound_state)
 
 
 def main():

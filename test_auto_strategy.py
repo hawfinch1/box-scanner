@@ -31,21 +31,24 @@ class StrategyRules(unittest.TestCase):
         self.assertFalse(w.final_volume_failed(lot,frame,'2026-12-04'))
         self.assertTrue(w.final_volume_failed(lot,frame,'2026-12-07'))
 
-    def entry(self, before, now, wick=D('98')):
-        return list(r.entries(D(before),D(now),D('110'),(True,True),wick))
+    def test_rebound_confirmation_requires_two_completed_consecutive_minutes(self):
+        state = None
+        start = pd.Timestamp('2026-12-07T15:00Z')
+        for second, price, expected in ((0,'98',False),(15,'98.5',False),(40,'98.6',False),
+                                        (61,'98.7',False),(122,'98.6',True),(125,'98.6',False)):
+            state, signal = r.rebound_signal(state,start+pd.Timedelta(seconds=second).floor('min'),
+                                             D(price),D('110'),D('98'))
+            self.assertEqual(signal,expected)
 
-    def test_crossings(self):
-        self.assertEqual(self.entry('112.19','112.20'),['상단 돌파'])
-        self.assertFalse(self.entry('101','100.5'))
-        self.assertEqual(self.entry('98','98.49'),['하단 반등'])
-        self.assertFalse(self.entry('100.1','100.5'))
-        self.assertFalse(self.entry('98.49','98.51'))
-        self.assertFalse(self.entry('97.99','98.49'))
-        self.assertFalse(self.entry('98','98.49',None))
-        self.assertFalse(self.entry('98','110'))
-        self.assertFalse(self.entry('100.5','100.5'))
-        self.assertFalse(self.entry('101','100'))
-        self.assertFalse(self.entry('100','100.5'))
+    def test_rebound_1r_and_time_exit(self):
+        lot = dict(strategy='하단 반등',entry=100,lo=100,hi=110,rebound_half_r=False)
+        self.assertEqual(r.rebound_levels(lot),(D('99'),D('100.5'),D('101')))
+        self.assertEqual(r.decision(lot,D('101'),None,None,False,False,1),'+1R 전량 익절')
+        self.assertEqual(r.decision(lot,D('99'),None,None,False,False,4),'하단 1% 이탈')
+        self.assertIsNone(r.decision(lot,D('100'),None,None,False,False,3))
+        self.assertEqual(r.decision(lot,D('100'),None,None,False,False,4),'3거래일 +0.5R 미도달')
+        lot['rebound_half_r'] = True
+        self.assertIsNone(r.decision(lot,D('100'),None,None,False,False,4))
 
     def test_volume_and_price_priority(self):
         lot = dict(strategy='상단 돌파',entry=100,target=3,hi=98,extended=False)
@@ -144,7 +147,12 @@ class StrategyRules(unittest.TestCase):
         client.rpc.assert_not_called()
         tick('98.00', 7)
         tick('98.49', 8)
+        tick('98.50', 9)
+        client.rpc.assert_not_called()
+        client.rpc.assert_not_called()
+        tick('98.51', 10)
         client.rpc.assert_called_once()
         rebound = client.rpc.call_args.args[1]['p']
         self.assertEqual((rebound['strategy'], rebound['lo'], rebound['hi']),
                          ('하단 반등', '98', '110'))
+        self.assertTrue(rebound['confirmed_rebound'])
