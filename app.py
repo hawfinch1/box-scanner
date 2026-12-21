@@ -109,6 +109,27 @@ def load_us():
 st.title("📦 박스권 스캐너")
 st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **횡보 후보** 종목을 찾아줍니다. "
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
+with st.expander("전략 연구실 · 백테스트 결과"):
+    import json
+    from pathlib import Path
+
+    results = json.loads(Path(__file__).with_name("strategy_research_public.json").read_text(encoding="utf8"))
+    st.caption(
+        f"{results['start']} ~ {results['end']} 미국 정규장 · {results['sessions']}거래일 · "
+        f"대상 {results['requested']:,}개 · 분봉 확보 {results['covered']:,}개 · 초기 자금 1,000만원"
+    )
+    st.caption("고정된 과거 검증 결과 · 편도 수수료와 체결 오차 각각 0.05% 적용 · 총수익률에 기간 말 평가손익 포함")
+    for tab, rows in zip(st.tabs(["개별 비교", "병행 비교"]), (results["individual"], results["portfolio"])):
+        with tab:
+            st.dataframe(
+                pd.DataFrame(rows), hide_index=True,
+                column_config={
+                    col: st.column_config.NumberColumn(format="%.0f")
+                    for col in ("실현손익(원)", "평가손익(원)")
+                },
+            )
+    st.caption("병행 비교는 전략들이 한 모의계좌에서 현금과 매수 한도를 공유함. 하단 반등 매도 방식은 한 계좌에 하나만 적용함.")
+
 # 휴대폰에서는 사이드바가 접혀 있어 스캔 버튼이 안 보이므로 본문에도 버튼을 둔다
 scan_col, breakout_col, direct_col, account_col = st.columns(4)
 account_col.button("가상매매 · 내 계좌" if st.session_state.get("paper_auth") else "가상매매 · 로그인",
