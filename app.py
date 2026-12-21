@@ -1,10 +1,13 @@
 import datetime as dt
+import json
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+import requests
 
 import box
 import history_cases
@@ -106,29 +109,68 @@ def load_us():
     return _load(box.list_nasdaq(), box.fetch_us, "나스닥 전 종목", "us")
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def load_daily_research():
+    url = (
+        "https://raw.githubusercontent.com/hawfinch1/box-scanner/"
+        "strategy-research-data/strategy_research_daily.json"
+    )
+    try:
+        response = requests.get(url, timeout=(2, 3))
+        response.raise_for_status()
+        payload = response.json()
+        if payload["version"] == 1 and isinstance(payload["groups"], list):
+            return payload
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def research_table(rows):
+    st.dataframe(
+        pd.DataFrame(rows),
+        hide_index=True,
+        column_config={
+            col: st.column_config.NumberColumn(format="%.0f")
+            for col in ("실현손익(원)", "평가손익(원)")
+        },
+    )
+
+
 st.title("📦 박스권 스캐너")
 st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **횡보 후보** 종목을 찾아줍니다. "
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
 with st.expander("전략 연구실 · 백테스트 결과"):
-    import json
-    from pathlib import Path
-
+    daily_tab, individual_tab, portfolio_tab = st.tabs(["매일 자동 비교", "과거 개별 비교", "과거 병행 비교"])
+    with daily_tab:
+        snapshot = load_daily_research()
+        if snapshot is not None:
+            st.session_state["public_strategy_daily"] = snapshot
+        daily = snapshot or st.session_state.get("public_strategy_daily")
+        if snapshot is None:
+            st.warning("공개 집계 연결을 확인 중입니다. 하단 과거 비교도 이용할 수 있습니다.")
+        if daily is not None:
+            st.caption("미국 정규장 분봉으로 매일 다시 계산한 누적 모의 결과입니다.")
+            for group in daily["groups"]:
+                st.markdown(f"**{group['title']}**")
+                if group["through"] is None:
+                    st.caption(f"{group['start']} 정규장 첫 비교 대기")
+                    continue
+                st.caption(
+                    f"{group['start']} ~ {group['through']} 미국 거래일 · "
+                    f"마지막 거래일 분봉 {group['covered']:,}/{group['requested']:,}종목"
+                )
+                research_table(group["rows"])
     results = json.loads(Path(__file__).with_name("strategy_research_public.json").read_text(encoding="utf8"))
-    st.caption(
-        f"{results['start']} ~ {results['end']} 미국 정규장 · {results['sessions']}거래일 · "
-        f"대상 {results['requested']:,}개 · 분봉 확보 {results['covered']:,}개 · 초기 자금 1,000만원"
-    )
-    st.caption("고정된 과거 검증 결과 · 편도 수수료와 체결 오차 각각 0.05% 적용 · 총수익률에 기간 말 평가손익 포함")
-    for tab, rows in zip(st.tabs(["개별 비교", "병행 비교"]), (results["individual"], results["portfolio"])):
+    for tab, rows in ((individual_tab, results["individual"]), (portfolio_tab, results["portfolio"])):
         with tab:
-            st.dataframe(
-                pd.DataFrame(rows), hide_index=True,
-                column_config={
-                    col: st.column_config.NumberColumn(format="%.0f")
-                    for col in ("실현손익(원)", "평가손익(원)")
-                },
+            st.caption(
+                f"{results['start']} ~ {results['end']} 미국 정규장 · {results['sessions']}거래일 · "
+                f"대상 {results['requested']:,}개 · 분봉 확보 {results['covered']:,}개 · 초기 자금 1,000만원"
             )
-    st.caption("병행 비교는 전략들이 한 모의계좌에서 현금과 매수 한도를 공유함. 하단 반등 매도 방식은 한 계좌에 하나만 적용함.")
+            st.caption("편도 수수료와 체결 오차 각각 0.05% 적용 · 총수익률에 기간 말 평가손익 포함")
+            research_table(rows)
+    st.caption("병행 비교는 전략들이 한 모의계좌의 현금을 함께 사용함. 하단 반등 매도 방식은 한 계좌에 하나만 적용함.")
 
 # 휴대폰에서는 사이드바가 접혀 있어 스캔 버튼이 안 보이므로 본문에도 버튼을 둔다
 scan_col, breakout_col, direct_col, account_col = st.columns(4)
