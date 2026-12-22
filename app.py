@@ -17,7 +17,7 @@ if getattr(auto_strategy, "RULES_VERSION", None) != "turnover-and-alignment-v6":
     import importlib
     importlib.reload(auto_strategy)
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 21:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 22:
     import importlib
     import paper_market
     import paper_client

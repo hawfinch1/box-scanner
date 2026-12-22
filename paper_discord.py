@@ -40,7 +40,19 @@ def fills(client, owner, since):
         for lot in rows:
             for oid in (lot["id"], lot["closed"]):
                 related.setdefault(oid, set()).add(lot["strategy"])
-    return [(o, sorted(related[o["id"]])) for o in orders if o["id"] in related]
+    found = [(o, sorted(related[o["id"]])) for o in orders if o["id"] in related]
+    try:
+        domestic = client.rows("paper_kr_auto_fills", params={
+            **client_user, "placed_at": "gte." + since.isoformat(),
+            "select": "id,code,side,quantity,price,realized_pnl,placed_at,strategy,message",
+            "order": "placed_at.asc,id.asc",
+        }, service=True)
+    except AccountError as exc:
+        if exc.code not in ("PGRST205", "42P01"):
+            raise
+        domestic = []
+    found.extend((dict(row, region="kr"), [row["strategy"]]) for row in domestic)
+    return sorted(found, key=lambda item: (dt.datetime.fromisoformat(item[0]["placed_at"]), item[0]["id"]))
 
 
 def message(order, strategies):
@@ -48,7 +60,8 @@ def message(order, strategies):
     value = Decimal(str(order["price"]))
     price = f"{value:,.0f}원" if order["region"] == "kr" else f"${value:,.2f}"
     when = dt.datetime.fromisoformat(order["placed_at"]).astimezone(KST)
-    lines = [f"**모의 자동매매 {direction} 체결** · {order['code']}",
+    market = "국내" if order["region"] == "kr" else "나스닥"
+    lines = [f"**{market} 모의 자동매매 {direction} 체결** · {order['code']}",
              f"{' / '.join(strategies)} · {order['quantity']:,}주 × {price}",
              when.strftime("%Y-%m-%d %H:%M:%S KST")]
     if order.get("message"):

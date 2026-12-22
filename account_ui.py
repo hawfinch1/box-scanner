@@ -16,8 +16,8 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 21
-ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
+ACCOUNT_UI_VERSION = 22
+ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "나스닥 자동매매", "국내 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
     st.session_state["paper_current_settings"] = saved_settings()
@@ -562,9 +562,14 @@ def render():
                     st.session_state.pop(key, None)
             browser_auth.queue_logout()
             st.rerun()
+        if st.session_state.get("paper_section") == "전체 스캔 자동매매":
+            st.session_state["paper_section"] = "나스닥 자동매매"
         section = st.radio("가상계좌 메뉴", ACCOUNT_SECTIONS, horizontal=True, key="paper_section")
-        if section == "전체 스캔 자동매매":
+        if section == "나스닥 자동매매":
             render_auto_settings(client, user["id"])
+        elif section == "국내 자동매매":
+            from kr_auto_ui import render as render_kr_auto
+            render_kr_auto(client)
         elif section == "관심종목·설정":
             render_preferences(client, user["id"])
         else:
