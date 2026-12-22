@@ -107,6 +107,13 @@
       ],
       "requested": 3616,
       "covered": 3479
+    },
+    {
+      "title": "국내 진입 조건",
+      "start": "2026-12-22",
+      "through": null,
+      "rows": [],
+      "market": "국내"
     }
   ]
 }
