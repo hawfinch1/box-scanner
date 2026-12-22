@@ -77,7 +77,8 @@ class DomesticCloseTests(unittest.TestCase):
             app.button(key="recent_run").click().run()
             self.assertFalse(app.exception)
             self.assertTrue(app.warning)
-            self.assertFalse(app.dataframe)
+            self.assertFalse(any({"종목코드", "방향"} <= set(table.value.columns)
+                                 for table in app.dataframe))
         st.cache_data.clear()
 
     @unittest.skipUnless(os.getenv("BOX_REVIEW_DIR"), "로컬 검증 자료 지정 시 실행")

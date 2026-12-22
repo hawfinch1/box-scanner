@@ -82,7 +82,7 @@ class Scanner:
         self.watch = {}
         self.stats = {}
         self.watched_quotes = {}
-        self.state_path = Path(__file__).with_name('.auto-watch.sqlite3')
+        self.state_path = Path(__file__).with_name('.auto-watch.sqlite3-v6')
 
     def prepare(self, day):
         if self.day != day:
@@ -119,12 +119,13 @@ class Scanner:
             frame = self.frames.get(key)
             if frame is None:
                 continue
-            bounds = rules.candidate(frame, day, float(q['price']), q['volume'])
+            bounds = rules.candidate(frame, day, float(q['price']), q['volume'],
+                                     min_value=rules.LIVE_MIN_TURNOVER_USD)
             if bounds:
                 if key not in self.watch:
                     lo, hi, wick = bounds
                     rebound_low = Decimal(str(wick)) if wick is not None else None
-                    found[key] = Decimal(str(lo)), Decimal(str(hi)), rules.trends(frame), rebound_low
+                    found[key] = Decimal(str(lo)), Decimal(str(hi)), rules.trends(frame, upper_include_120=False), rebound_low
                 else:
                     found[key] = self.watch[key]
         with self.lock:
