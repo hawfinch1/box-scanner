@@ -16,7 +16,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 20
+ACCOUNT_UI_VERSION = 21
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "전체 스캔 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -635,7 +635,7 @@ def render_auto_settings(client, user_id):
     configs = client.rows("paper_auto_config")
     cfg = configs[0] if configs else {}
     st.write("나스닥 전체 · 1분 스캔 · 최소 30일 / 최대 120일 · 폭 15% 이하 · 양쪽 3회 터치")
-    st.caption("거래대금 500만 달러 이상 · 상단 돌파 / 하단 반등 · 1회 50만 원 · 현금 15% 유지")
+    st.caption("거래대금 250만 달러 이상 · 상단 5 > 20 > 60일선 · 하단 반등 · 1회 50만 원 · 현금 15% 유지")
     st.write("신규 진입 설정: " + ("활성" if cfg.get("enabled") else "꺼짐"))
     saved_target = float(cfg.get("target", 3))
     target = st.radio("상단 돌파 1차 익절률(%)", TARGETS, index=TARGETS.index(saved_target), horizontal=True)

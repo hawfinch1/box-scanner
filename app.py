@@ -13,11 +13,11 @@ import box
 import history_cases
 import outcomes
 import auto_strategy
-if getattr(auto_strategy, "RULES_VERSION", None) != "rebound-confirmed-1r-v5":
+if getattr(auto_strategy, "RULES_VERSION", None) != "turnover-and-alignment-v6":
     import importlib
     importlib.reload(auto_strategy)
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 20:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 21:
     import importlib
     import paper_market
     import paper_client
@@ -151,7 +151,7 @@ with st.expander("전략 연구실 · 백테스트 결과"):
             f"대상 {korea['requested']:,}개 · 분봉 확보 {korea['covered']:,}개 · 각 초기 자금 1,000만원"
         )
         st.caption(
-            "거래대금 기준은 직전 공시 환율로 원화 환산. 정배열 완화는 상단 진입의 120일선 조건만 제외. "
+            "거래대금 기준은 직전 공시 환율로 원화 환산. 정배열 완화는 상단 진입의 120일선 조건만 제외. 마지막 행은 두 조건을 함께 완화함. "
             "편도 수수료와 체결 오차는 각각 0.05%로 가정함."
         )
         research_table(korea["rows"])
@@ -163,14 +163,15 @@ with st.expander("전략 연구실 · 백테스트 결과"):
         if snapshot is None:
             st.warning("공개 집계 연결을 확인 중입니다. 하단 과거 비교도 이용할 수 있습니다.")
         if daily is not None:
-            st.caption("미국 정규장 분봉으로 매일 다시 계산한 누적 모의 결과입니다.")
+            st.caption("시장별 정규장 분봉으로 계산한 일별 누적 모의 결과입니다.")
             for group in daily["groups"]:
                 st.markdown(f"**{group['title']}**")
+                market = group.get("market", "미국")
                 if group["through"] is None:
                     st.caption(f"{group['start']} 정규장 첫 비교 대기")
                     continue
                 st.caption(
-                    f"{group['start']} ~ {group['through']} 미국 거래일 · "
+                    f"{group['start']} ~ {group['through']} {market} 거래일 · "
                     f"마지막 거래일 분봉 {group['covered']:,}/{group['requested']:,}종목"
                 )
                 research_table(group["rows"])

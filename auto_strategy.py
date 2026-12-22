@@ -6,12 +6,13 @@ import box
 from indicators import indicators
 
 TARGETS = (1.5, 2.0, 3.0, 3.5)
-RULES_VERSION = "rebound-confirmed-1r-v5"
+RULES_VERSION = "turnover-and-alignment-v6"
+LIVE_MIN_TURNOVER_USD = 2_500_000
 
 LOWER_CONFIRMATION = D('1.005')
 
 
-def candidate(history, day, price, volume):
+def candidate(history, day, price, volume, *, min_value=5_000_000):
     # history is immutable, pre-filtered to sessions strictly before day.
     if len(history) < 120 or volume is None:
         return None
@@ -23,7 +24,7 @@ def candidate(history, day, price, volume):
     frame = pd.concat([history.tail(119), bar])
     found = box.detect_box(frame, box.BoxParams(min_days=30, max_days=120, max_width_pct=15,
                            min_touches=3, min_daily_vol_pct=.3))
-    if found and found['avg_value'] >= 5_000_000:
+    if found and found['avg_value'] >= min_value:
         lower, upper = found['lower'], found['upper']
         completed = history.loc[history.index >= pd.Timestamp(found['start'])]
         # The live bar is used for the close-based scan, never as a confirmed wick.
@@ -32,10 +33,11 @@ def candidate(history, day, price, volume):
         return lower, upper, wicks.min() if not wicks.empty else None
 
 
-def trends(history):
+def trends(history, *, upper_include_120=True):
     flags = indicators(history, include_120=True)
+    upper_flags = flags if upper_include_120 else indicators(history, include_120=False)
     rising = flags['Supertrend'].startswith('상승')
-    upper = rising and flags['골든크로스'] in ('오늘 완성','유지') and all(
+    upper = rising and upper_flags['골든크로스'] in ('오늘 완성','유지') and all(
         flags[f'{n}일선 방향']=='상승' for n in (20,60))
     lower = rising and flags['데드크로스']=='미충족'
     return upper, lower

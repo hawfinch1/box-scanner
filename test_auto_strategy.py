@@ -25,6 +25,23 @@ class StrategyRules(unittest.TestCase):
             history.loc[history.index[-3], 'Low'] = 100
             self.assertEqual(r.candidate(history,day,96.,100), (98,102,None))
 
+    def test_relaxed_live_filters_keep_lower_trend_and_exit_rules(self):
+        history = pd.DataFrame({"Close": 100., "Open": 100., "High": 101., "Low": 99., "Volume": 30000},
+                               index=pd.bdate_range("2026-01-01", periods=121))
+        date = history.index[-1] + pd.Timedelta(days=1)
+        found = {"avg_value": 3_000_000, "lower": 98, "upper": 103, "start": history.index[-30].date()}
+        with patch.object(r.box, "detect_box", return_value=found):
+            self.assertIsNone(r.candidate(history, date, 100., 10))
+            self.assertIsNotNone(r.candidate(history, date, 100., 10, min_value=r.LIVE_MIN_TURNOVER_USD))
+
+        def flags(_, include_120):
+            return {"Supertrend":"상승","골든크로스":"미충족" if include_120 else "유지",
+                    "20일선 방향":"상승","60일선 방향":"상승",
+                    "데드크로스":"미충족" if include_120 else "유지"}
+        with patch.object(r, "indicators", side_effect=flags):
+            self.assertEqual(r.trends(history), (False, True))
+            self.assertEqual(r.trends(history, upper_include_120=False), (True, True))
+
     def test_daily_volume_after_extension(self):
         frame=pd.DataFrame({'Volume':[100,300,100,70,69]},index=pd.bdate_range('2026-11-30',periods=5))
         lot={'extended':True,'extended_day':'2026-12-01','bought':'2026-11-30'}
