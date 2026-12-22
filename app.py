@@ -141,9 +141,35 @@ st.title("📦 박스권 스캐너")
 st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **횡보 후보** 종목을 찾아줍니다. "
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
 with st.expander("전략 연구실 · 백테스트 결과"):
-    daily_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
-        ["매일 자동 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
+    daily_tab, boundaries_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
+        ["매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
     )
+    snapshot = load_daily_research()
+    if snapshot is not None:
+        st.session_state["public_strategy_daily"] = snapshot
+    daily = snapshot or st.session_state.get("public_strategy_daily")
+    with boundaries_tab:
+        st.caption(
+            "시장·조건별 초기 자금 1,000만원 · 편도 수수료와 체결 오차 각각 0.05% · 정규장 분봉 수집 후 갱신"
+        )
+        st.caption(
+            "하단은 반등 관찰선만 최대 1% 깊이로 제한함. 상단은 박스 상위 20% 구간의 독립 접촉이 "
+            "3회 이상일 때 접촉별 최고 종가의 중앙값을 쓰고, 그 선의 +2%를 돌파해야 함. "
+            "과거 목록이 없는 날은 첫 확보 목록을 사용함."
+        )
+        groups = [g for g in (daily or {}).get("groups", []) if g.get("kind") == "box-boundaries"]
+        if not groups:
+            st.info("박스 경계 비교 집계를 기다리는 중입니다.")
+        for group in groups:
+            st.markdown(f"**{group['market']}**")
+            if group["through"] is None:
+                st.caption("첫 비교 대기")
+                continue
+            st.caption(
+                f"{group['start']} ~ {group['through']} · "
+                f"마지막 거래일 분봉 {group['covered']:,}/{group['requested']:,}종목"
+            )
+            research_table(group["rows"])
     with korea_tab:
         korea = json.loads(Path(__file__).with_name("strategy_research_kr_criteria.json").read_text(encoding="utf8"))
         st.caption(
@@ -156,15 +182,13 @@ with st.expander("전략 연구실 · 백테스트 결과"):
         )
         research_table(korea["rows"])
     with daily_tab:
-        snapshot = load_daily_research()
-        if snapshot is not None:
-            st.session_state["public_strategy_daily"] = snapshot
-        daily = snapshot or st.session_state.get("public_strategy_daily")
         if snapshot is None:
             st.warning("공개 집계 연결을 확인 중입니다. 하단 과거 비교도 이용할 수 있습니다.")
         if daily is not None:
             st.caption("시장별 정규장 분봉으로 계산한 일별 누적 모의 결과입니다.")
             for group in daily["groups"]:
+                if group.get("kind") == "box-boundaries":
+                    continue
                 st.markdown(f"**{group['title']}**")
                 market = group.get("market", "미국")
                 if group["through"] is None:
