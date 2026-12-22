@@ -15,7 +15,7 @@ import requests
 import auto_strategy as rules
 import box
 from auto_worker import shares
-from minute_store import KR_SOURCE, KR_TZ, read, session_calendar
+from minute_store import KR_SOURCE, KR_TZ, ROOT, read, session_calendar
 from paper_client import AccountClient, configuration
 from paper_intraday import parse_quote
 from paper_market import exchange_rate
@@ -265,7 +265,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--probe", action="store_true", help="Measure live coverage without using an account.")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    log_file = {} if args.probe else {"filename": ROOT / "kr-auto-worker.log", "encoding": "utf-8"}
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", **log_file)
     scanner = Scanner()
     if args.probe:
         scanner.tick()
