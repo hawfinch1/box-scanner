@@ -141,7 +141,20 @@ st.title("📦 박스권 스캐너")
 st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **횡보 후보** 종목을 찾아줍니다. "
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
 with st.expander("전략 연구실 · 백테스트 결과"):
-    daily_tab, individual_tab, portfolio_tab = st.tabs(["매일 자동 비교", "과거 개별 비교", "과거 병행 비교"])
+    daily_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
+        ["매일 자동 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
+    )
+    with korea_tab:
+        korea = json.loads(Path(__file__).with_name("strategy_research_kr_criteria.json").read_text(encoding="utf8"))
+        st.caption(
+            f"{korea['start']} ~ {korea['end']} 국내 정규장 · {korea['sessions']}거래일 · "
+            f"대상 {korea['requested']:,}개 · 분봉 확보 {korea['covered']:,}개 · 각 초기 자금 1,000만원"
+        )
+        st.caption(
+            "거래대금 기준은 직전 공시 환율로 원화 환산. 정배열 완화는 상단 진입의 120일선 조건만 제외. "
+            "편도 수수료와 체결 오차는 각각 0.05%로 가정함."
+        )
+        research_table(korea["rows"])
     with daily_tab:
         snapshot = load_daily_research()
         if snapshot is not None:
