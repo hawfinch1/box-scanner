@@ -247,7 +247,7 @@ def signals(hist, bars, previous, cfg, inverse=False, *, min_value=None, detecte
     options = {} if min_value is None else {"min_value": min_value}
     if cfg.upper_repeated_resistance and not inverse:
         options["with_length"] = True
-    if cfg.five_case in ("B", "C", "D", "E"):
+    if cfg.five_case in ("D", "E"):
         options.update(expanded=True, with_length=True)
     found = detected or first_box(hist, bars, **options)
     if not found:
@@ -268,7 +268,7 @@ def signals(hist, bars, previous, cfg, inverse=False, *, min_value=None, detecte
             and flags["골든크로스"] in ("오늘 완성", "유지")
             and all(flags[f"{n}일선 방향"] == "상승" for n in (20, 60))
         )
-    if cfg.five_case in ("C", "E"):
+    if cfg.five_case == "E":
         upper = (flags["Supertrend"].startswith("상승") and flags["20일선 방향"] == "상승"
                  and hist.Close.tail(5).mean() > hist.Close.tail(20).mean())
     if inverse:

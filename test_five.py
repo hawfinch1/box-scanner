@@ -3,7 +3,7 @@ from unittest.mock import patch
 import pandas as pd
 import numpy as np
 import minute_replay as lab
-from minute_five import study
+from minute_five import study, volume_ok, market_ok
 from minute_store import KR_SOURCE
 
 
@@ -12,14 +12,38 @@ class FiveTests(unittest.TestCase):
         for market, source in [("국내", KR_SOURCE), ("나스닥", "yahoo")]:
             root, cases, _ = study(market)
             self.assertIn(source, root.name)
-            self.assertEqual([c.five_case for c in cases.values()], list("ABCDE"))
+            self.assertEqual([c.five_case for c in cases.values()], list("ADEFGH"))
             for cfg in cases.values():
-                self.assertEqual(cfg.upper_retest, cfg.five_case in "CE")
+                self.assertEqual(cfg.upper_retest, cfg.five_case == "E")
                 self.assertEqual(
-                    cfg.min_turnover_usd, 2500000 if cfg.five_case == "A" else 1250000
+                    cfg.min_turnover_usd,
+                    2500000 if cfg.five_case in "AFGH" else 1250000,
                 )
+                self.assertEqual(cfg.rebound_min_r, 2 if cfg.five_case == "H" else 0)
                 self.assertEqual(cfg.strategies, (lab.UP, lab.DOWN))
                 self.assertEqual(cfg.capital, 10000000)
+
+    def test_market_uses_only_prior_sessions(self):
+        closes = pd.Series(range(1, 22), index=pd.bdate_range("2026-01-01", periods=21))
+        self.assertTrue(market_ok(closes, closes.index[:20]))
+        closes.iloc[20] = -999
+        self.assertTrue(market_ok(closes, closes.index[:20]))
+        self.assertFalse(market_ok(closes * 0 + 5, closes.index[:20]))
+        with self.assertRaises(ValueError):
+            market_ok(closes, closes.index[:19])
+
+    def test_same_time_volume(self):
+        days = pd.bdate_range("2026-01-01 09:00", periods=21, tz="Asia/Seoul")
+        m = pd.Timedelta(minutes=1)
+        windows = [(t, t + 3 * m) for t in days[:20]]
+        bars = pd.DataFrame(
+            {"Volume": [3, 7, 999] * 20},
+            index=[t + i * m for t in days[:20] for i in range(3)],
+        )
+        self.assertTrue(volume_ok(bars, windows, days[-1] + m, 15))
+        self.assertFalse(volume_ok(bars, windows, days[-1] + m, 14))
+        self.assertIsNone(volume_ok(bars, windows[1:], days[-1] + m, 15))
+        self.assertIsNone(volume_ok(bars.drop(days[0] + m), windows, days[-1] + m, 15))
 
     def test_support(self):
         self.assertIsNone(lab.repeated_support(pd.Series([100, 101, 104]), 100, 110))
@@ -46,7 +70,7 @@ class FiveTests(unittest.TestCase):
             {"Close": [101, 101.7, 101.8, 99], "Volume": [1] * 4},
             index=pd.date_range("2026-12-15", periods=4, freq="min"),
         )
-        cfg = list(study("국내")[1].values())[3]
+        cfg = list(study("국내")[1].values())[1]
         with (
             patch.object(lab, "quality", return_value=0),
             patch.object(lab.rules, "trends", return_value=(False, True)),
