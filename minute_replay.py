@@ -57,6 +57,7 @@ class Settings:
     upper_alignment_120: bool = True
     rebound_wick_cap: bool = False
     upper_repeated_resistance: bool = False
+    five_case: str = ""
 
 
 def exchange(start, end):
@@ -83,35 +84,55 @@ def exchange(start, end):
     return rates.KRW
 
 
-def first_box(hist, bars, min_value=5_000_000, *, with_length=False):
+def expanded_candidate(hist, day, price, volume, min_value):
+    from box import BoxParams, detect_box
+    bar = pd.DataFrame([dict(Close=price, Volume=volume)], index=[pd.Timestamp(day)])
+    found = detect_box(pd.concat([hist.tail(119), bar]), BoxParams(
+        min_days=20, max_days=120, max_width_pct=15, min_touches=2, min_daily_vol_pct=.3))
+    if found and found["avg_value"] >= min_value:
+        lo = found["lower"]
+        h = hist.loc[hist.index >= pd.Timestamp(found["start"])]
+        lows = h.Low[(h.Low > 0) & (h.Low < lo) & (h.Low < h[["Open","Close"]].min(axis=1))]
+        return lo, found["upper"], lows.min() if len(lows) else None
+
+
+def repeated_support(closes, lo, hi):
+    touch = closes <= lo + .2 * (hi - lo)
+    lows = closes[touch].groupby((~touch).cumsum()[touch]).min()
+    return float(lows.median()) if len(lows) >= 2 else None
+
+
+def first_box(hist, bars, min_value=5_000_000, *, with_length=False, expanded=False):
     """Filter impossible prices by width and slope before applying live detector."""
     if len(hist) < 120 or bars.empty:
         return None
+    minimum, touches = (20, 2) if expanded else (30, 3)
+    offset = minimum - 2
     c = hist.Close.to_numpy(dtype=float)[-119:][::-1]
-    if c[:29].max() > c[:29].min() * 1.15 + 1e-9:
+    if c[:minimum-1].max() > c[:minimum-1].min() * 1.15 + 1e-9:
         return None
     x = bars.Close.to_numpy()
     volumes = bars.Volume.cumsum().to_numpy()
     past_value = (hist.Close * hist.Volume).to_numpy()[-119:][::-1].cumsum()
-    n = np.arange(30, 121)[:, None]
-    upper = np.maximum(np.maximum.accumulate(c)[28:, None], x)
-    lower = np.minimum(np.minimum.accumulate(c)[28:, None], x)
+    n = np.arange(minimum, 121)[:, None]
+    upper = np.maximum(np.maximum.accumulate(c)[offset:, None], x)
+    lower = np.minimum(np.minimum.accumulate(c)[offset:, None], x)
     width = upper - lower
     # Least squares in reverse order, today's provisional close at index 0.
     drift = np.abs(
         (
-            np.cumsum(c * np.arange(1, 120))[28:, None]
-            - (n - 1) / 2 * (np.cumsum(c)[28:, None] + x)
+            np.cumsum(c * np.arange(1, 120))[offset:, None]
+            - (n - 1) / 2 * (np.cumsum(c)[offset:, None] + x)
         )
         * 12
         / (n * (n + 1))
     )
     valid = (width > 0) & (upper <= lower * 1.15 + 1e-9) & (drift <= width * 0.5 + 1e-8)
-    if not ((past_value[28:] + x.max() * volumes[-1]) / n[:, 0] >= min_value).any():
+    if not ((past_value[offset:] + x.max() * volumes[-1]) / n[:, 0] >= min_value).any():
         return None
     for i in np.flatnonzero(valid.any(axis=1)):
         indices = np.flatnonzero(valid[i])
-        a = c[: i + 29, None]
+        a = c[: i + minimum - 1, None]
         for line, sign in (
             (upper[i] - 0.2 * width[i], 1),
             (lower[i] + 0.2 * width[i], -1),
@@ -120,14 +141,14 @@ def first_box(hist, bars, min_value=5_000_000, *, with_length=False):
             mask = a * sign >= thresholds * sign
             cnt = (mask[-1].astype(int) + (mask[:-1] & ~mask[1:]).sum(axis=0))[lookup]
             cnt += (x[indices] * sign >= line[indices] * sign) & ~mask[0, lookup]
-            valid[i, indices] &= cnt >= 3
+            valid[i, indices] &= cnt >= touches
     # The detector uses the longest geometrically valid box, then checks
     # liquidity and daily volatility. Reject impossible minutes in one pass.
     eligible = np.flatnonzero(valid.any(axis=0))
     if not len(eligible):
         return None
     longest = len(n) - 1 - valid[::-1, eligible].argmax(axis=0)
-    count = longest + 30
+    count = longest + minimum
     avg_value = (past_value[count - 2] + x[eligible] * volumes[eligible]) / count
     prior_returns = c[:-1] / c[1:] - 1
     latest = x[eligible] / c[0] - 1
@@ -135,7 +156,8 @@ def first_box(hist, bars, min_value=5_000_000, *, with_length=False):
     squares = (prior_returns**2).cumsum()[count - 3] + latest**2
     variance = (squares - totals**2 / (count - 1)) / (count - 2)
     for i in eligible[(avg_value >= min_value - 1e-5) & (variance >= 0.003**2 - 1e-12)]:
-        box = rules.candidate(
+        detector = expanded_candidate if expanded else rules.candidate
+        box = detector(
             hist, bars.index[i].date(), x[i], volumes[i], min_value=min_value
         )
         if box:
@@ -174,7 +196,7 @@ def quality(h, lo, hi):
     )
 
 
-def retest_entries(bars, upper):
+def retest_entries(bars, upper, factor=1.02):
     """Find a breakout, a later successful retest, then a separate confirmation."""
     deadline = retest = previous = None
     entries = {}
@@ -197,7 +219,7 @@ def retest_entries(bars, upper):
         elif (
             previous is not None
             and t - previous.Index == MIN
-            and previous.Close < upper * 1.02 <= bar.Close
+            and previous.Close < upper * factor <= bar.Close
         ):
             deadline = t + 30 * MIN
         previous = bar
@@ -221,16 +243,20 @@ def psq_entries(bars, daily, prior_day, opened, reference):
     return {t: [(INV, level, level, 0)] for t in bars.index[confirmed]}
 
 
-def signals(hist, bars, previous, cfg, inverse=False, *, min_value=None):
+def signals(hist, bars, previous, cfg, inverse=False, *, min_value=None, detected=None):
     options = {} if min_value is None else {"min_value": min_value}
     if cfg.upper_repeated_resistance and not inverse:
         options["with_length"] = True
-    found = first_box(hist, bars, **options)
+    if cfg.five_case in ("B", "C", "D", "E"):
+        options.update(expanded=True, with_length=True)
+    found = detected or first_box(hist, bars, **options)
     if not found:
         return {}
     t0, (lo, hi, wick), *length = found
-    upper_line = repeated_resistance(hist.Close.tail(length[0] - 1), lo, hi) if length else hi
+    upper_line = repeated_resistance(hist.Close.tail(length[0] - 1), lo, hi) if cfg.upper_repeated_resistance and length else hi
     anchor = max(wick, 0.99 * lo) if wick is not None and cfg.rebound_wick_cap else wick
+    if cfg.five_case in ("D", "E"):
+        anchor = wick = repeated_support(hist.Close.tail(length[0]-1), lo, hi)
     score = quality(hist, lo, hi)
     if score < cfg.score:
         return {}
@@ -242,6 +268,9 @@ def signals(hist, bars, previous, cfg, inverse=False, *, min_value=None):
             and flags["골든크로스"] in ("오늘 완성", "유지")
             and all(flags[f"{n}일선 방향"] == "상승" for n in (20, 60))
         )
+    if cfg.five_case in ("C", "E"):
+        upper = (flags["Supertrend"].startswith("상승") and flags["20일선 방향"] == "상승"
+                 and hist.Close.tail(5).mean() > hist.Close.tail(20).mean())
     if inverse:
         flags = indicators(hist, include_120=True)
         if not (
@@ -259,7 +288,7 @@ def signals(hist, bars, previous, cfg, inverse=False, *, min_value=None):
         rel = v / avg.reindex(bars.index.time).set_axis(bars.index).replace(0, np.nan)
     close = bars.Close.loc[t0:]
     retests = (
-        retest_entries(bars.loc[t0:], upper_line)
+        retest_entries(bars.loc[t0:], upper_line, 1.01 if cfg.five_case else 1.02)
         if upper and cfg.upper_retest and not inverse
         else {}
     )
@@ -356,7 +385,7 @@ def exit_reason(lot, bar, cfg, volume, age, qqq):
         return "추적 매도"
 
 
-def replay(symbols, start, end, cfg=Settings(), progress=None, *, state=None):
+def replay(symbols, start, end, cfg=Settings(), progress=None, *, state=None, prepared=None):
     if (
         cfg.rebound_min_r < 0
         or not np.isfinite(cfg.min_turnover_usd)
@@ -432,7 +461,7 @@ def replay(symbols, start, end, cfg=Settings(), progress=None, *, state=None):
             offsets = {dates[a]: (a, b) for a, b in pairwise(changes) if a < b}
         return read(s, "1d", cfg.source), minutes, offsets
 
-    has_data = False
+    has_data = prepared is not None
     base = None if state is None else state["base"]
     elapsed_sessions = 0 if state is None else state["sessions"]
     for j, d in enumerate(days, start=elapsed_sessions):
@@ -465,7 +494,9 @@ def replay(symbols, start, end, cfg=Settings(), progress=None, *, state=None):
             if not good and not (s in market_etfs and inverse_intraday):
                 issues.append((s, d, "선행 일봉 부족", len(hist)))
             sig = {}
-            if s == benchmark and INV in cfg.strategies and inverse_intraday:
+            if prepared is not None:
+                sig = prepared.get(s, {})
+            elif s == benchmark and INV in cfg.strategies and inverse_intraday:
                 sig = psq_entries(b, hist, prior, op, cfg.psq_reference)
                 if cfg.psq_reference == PSQ_PRIOR and prior not in hist.index:
                     issues.append((s, d, "전 거래일 저점 자료 없음", 0))
@@ -576,6 +607,8 @@ def replay(symbols, start, end, cfg=Settings(), progress=None, *, state=None):
             for s, st, lo, hi, score in sorted(
                 triggers.get(t, []), key=lambda x: (-x[-1], x[0], x[1])
             ):
+                if cfg.five_case and any(k[0] == s for k in lots):
+                    continue
                 if (s, st) in lots or s not in rows:
                     continue
                 if st == INV and inverse_intraday and inverse_entered:

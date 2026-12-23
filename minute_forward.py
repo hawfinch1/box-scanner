@@ -170,6 +170,7 @@ def advance(through, root=None, *, cases=CASES, start=None, universe_fallback=No
                     for k, v in asdict(cfg).items()
                     if k
                     not in (
+                        "five_case",
                         "rebound_partial",
                         "min_turnover_usd",
                         "upper_alignment_120",

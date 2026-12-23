@@ -139,6 +139,13 @@ if __name__ == "__main__":
                 )
                 failures.append(exc)
         try:
+            from minute_five import advance_five
+            advance_five("나스닥", day)
+            advance_five("나스닥", day, "2026-11-18")
+        except Exception as exc:
+            LOG.exception("5개 전략 비교 실패")
+            failures.append(exc)
+        try:
             from minute_publish import publish
 
             if publish():

@@ -51,6 +51,19 @@ def group(title, start, root, cases):
     return result
 
 
+def five_group(market, since=None):
+    from minute_five import study, START
+    from minute_forward import completed
+    root, cases, _ = study(market, since or START)
+    label = market + (" 장기 비교" if since else "")
+    data = group(f"{label} 5개 전략 비교", since or START, root, cases)
+    data.update(market=label, kind="five", sessions=len(completed(root)))
+    if data["rows"]:
+        for row in data["rows"]:
+            row["체결"] = row["매수"] + row["매도"]
+    return data
+
+
 def public_body():
     from minute_boundaries import MARKETS, study
     from minute_kr_schedule import KR_CRITERIA_CASES, START_KR, criteria_root
@@ -66,6 +79,8 @@ def public_body():
                 "market": "국내",
             },
             *[boundary_group(market, study(market)) for market in MARKETS],
+            *[five_group(market) for market in reversed(MARKETS)],
+            five_group("나스닥", "2026-11-18"),
         ],
     }
 
@@ -94,7 +109,10 @@ def credential():
 
 
 def publish():
+    from minute_forward import atomic_json
+    from minute_store import ROOT
     public = public_body()
+    atomic_json(ROOT / "five-public.json", [g for g in public["groups"] if g.get("kind") == "five"])
     body = json.dumps(public, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     headers = {
         "Authorization": f"Bearer {credential()}",
