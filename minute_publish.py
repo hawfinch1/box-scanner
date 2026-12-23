@@ -53,12 +53,22 @@ def group(title, start, root, cases):
 
 def five_group(market, since=None):
     from minute_five import study, START
-    from minute_forward import completed
+    from minute_forward import completed, load_json
     root, cases, _ = study(market, since or START)
     label = market + (" 장기 비교" if since else "")
-    data = group(f"{label} 5개 전략 비교", since or START, root, cases)
+    data = group(f"{label} 6개 전략 비교", since or START, root, cases)
     data.update(market=label, kind="five", sessions=len(completed(root)))
     if data["rows"]:
+        days = [load_json(folder / "coverage.json") for folder in completed(root)]
+        eligible = sum(d["G준비"] for d in days)
+        passed, missed, missing = (sum(d[k] for d in days) for k in ("통과","미달","부족"))
+        trend = sum(d["F시장"] for d in days)
+        data["note"] = (
+            f"F 시장 통과 {trend}/{len(days)}일 · G 선행 20일 확보 기간 {eligible}/{len(days)}일 · "
+            f"상단 신호 중 거래량 통과 {passed}건, 미달 {missed}건, 자료 부족 {missing}건"
+        )
+        if not eligible or not (passed+missed):
+            data["note"] += " · G는 하단 반등만 반영됨. 상단 거래량 효과는 평가 보류"
         for row in data["rows"]:
             row["체결"] = row["매수"] + row["매도"]
     return data

@@ -113,7 +113,7 @@ def load_us():
 def load_daily_research():
     url = (
         "https://raw.githubusercontent.com/hawfinch1/box-scanner/"
-        "strategy-research-data/strategy_research_daily.json"
+        "strategy-research-data/strategy_research_daily.json?research=six-v2"
     )
     try:
         response = requests.get(url, timeout=(2, 3))
@@ -142,7 +142,7 @@ st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **�
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
 with st.expander("전략 연구실 · 백테스트 결과"):
     five_tab, daily_tab, boundaries_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
-        ["5개 전략 비교", "매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
+        ["6개 전략 비교", "매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
     )
     snapshot = load_daily_research()
     if snapshot is not None:
@@ -150,17 +150,20 @@ with st.expander("전략 연구실 · 백테스트 결과"):
     daily = snapshot or st.session_state.get("public_strategy_daily")
     with five_tab:
         st.caption("국내·나스닥 각각 전략당 1,000만원 · 1회 50만원 한도 · 현금 15% 유지 · 편도 수수료와 체결 오차 각 0.05%")
-        st.caption("A 기존형 · B 후보 확대형(최소 20일, 양쪽 2회 터치, 거래대금 절반) · C와 D는 B를 바탕으로 각각 상단과 하단을 변경 · E 두 변경을 모두 적용")
-        st.caption("C 상단 1% 돌파 후 30분 안에 지지 확인 및 재상승, 5일선 > 20일선, 20일선과 Supertrend 상승 · D 하위 20% 구간별 최저 종가의 중앙값에서 0.5% 반등 확인")
-        groups = [g for g in (daily or {}).get("groups", []) if g.get("kind") == "five"]
+        st.caption("A 기존 · D 최소 20일, 양쪽 2회 터치, 거래대금 절반, 반복 지지선 반등 · E는 D에 상단 1% 돌파 재확인과 추세 완화 적용")
+        st.caption("F·G·H는 각각 A에서 한 가지 조건만 변경함. F는 전일 코스피·QQQ 종가가 20일선을 넘을 때만 신규 매수함.")
+        st.caption("G는 상단 돌파 시 직전 20거래일 동시간 평균 누적 거래량의 1.5배 이상만 허용함. 자료 부족 시 상단 매수를 건너뛰고 하단은 유지함.")
+        st.caption("H는 하단 반등 시 박스 상단까지 여유가 손절 위험의 2배 이상일 때만 매수함. 기존 1R 익절은 유지함.")
+        groups = [g for g in (daily or {}).get("groups", []) if g.get("kind") == "five" and "6개 전략" in g["title"]]
         if not groups:
-            st.info("5개 전략 집계를 기다리는 중입니다.")
+            st.info("6개 전략 집계를 기다리는 중입니다.")
         for g in groups:
             st.markdown(f"**{g['market']}**")
             if not g["rows"]:
                 st.caption("첫 비교 대기")
                 continue
             st.caption(f"{g['start']} ~ {g['through']} · {g['sessions']}거래일 · 마지막 날 분봉 {g['covered']:,}/{g['requested']:,}종목")
+            st.caption(g.get("note", ""))
             research_table(g["rows"])
         st.caption("정규장 분봉 수집 후 누적 갱신 · 체결은 매수와 매도의 합계 · MDD는 최대 낙폭 · 과거 목록이 없는 날에는 첫 확보 목록을 사용해 당시 상장·폐지 종목과 차이가 있을 수 있음.")
     with boundaries_tab:

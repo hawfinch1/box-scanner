@@ -78,7 +78,7 @@ def run():
         from minute_five import advance_five
         advance_five("국내", day)
     except Exception as exc:
-        LOG.exception("5개 전략 비교 실패")
+        LOG.exception("6개 전략 비교 실패")
         failures.append(exc)
     try:
         from minute_publish import publish
