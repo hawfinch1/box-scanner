@@ -141,13 +141,28 @@ st.title("📦 박스권 스캐너")
 st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **횡보 후보** 종목을 찾아줍니다. "
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
 with st.expander("전략 연구실 · 백테스트 결과"):
-    daily_tab, boundaries_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
-        ["매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
+    five_tab, daily_tab, boundaries_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
+        ["5개 전략 비교", "매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
     )
     snapshot = load_daily_research()
     if snapshot is not None:
         st.session_state["public_strategy_daily"] = snapshot
     daily = snapshot or st.session_state.get("public_strategy_daily")
+    with five_tab:
+        st.caption("국내·나스닥 각각 전략당 1,000만원 · 1회 50만원 한도 · 현금 15% 유지 · 편도 수수료와 체결 오차 각 0.05%")
+        st.caption("A 기존형 · B 후보 확대형(최소 20일, 양쪽 2회 터치, 거래대금 절반) · C와 D는 B를 바탕으로 각각 상단과 하단을 변경 · E 두 변경을 모두 적용")
+        st.caption("C 상단 1% 돌파 후 30분 안에 지지 확인 및 재상승, 5일선 > 20일선, 20일선과 Supertrend 상승 · D 하위 20% 구간별 최저 종가의 중앙값에서 0.5% 반등 확인")
+        groups = [g for g in (daily or {}).get("groups", []) if g.get("kind") == "five"]
+        if not groups:
+            st.info("5개 전략 집계를 기다리는 중입니다.")
+        for g in groups:
+            st.markdown(f"**{g['market']}**")
+            if not g["rows"]:
+                st.caption("첫 비교 대기")
+                continue
+            st.caption(f"{g['start']} ~ {g['through']} · {g['sessions']}거래일 · 마지막 날 분봉 {g['covered']:,}/{g['requested']:,}종목")
+            research_table(g["rows"])
+        st.caption("정규장 분봉 수집 후 누적 갱신 · 체결은 매수와 매도의 합계 · MDD는 최대 낙폭 · 과거 목록이 없는 날에는 첫 확보 목록을 사용해 당시 상장·폐지 종목과 차이가 있을 수 있음.")
     with boundaries_tab:
         st.caption(
             "시장·조건별 초기 자금 1,000만원 · 편도 수수료와 체결 오차 각각 0.05% · 정규장 분봉 수집 후 갱신"
@@ -187,7 +202,7 @@ with st.expander("전략 연구실 · 백테스트 결과"):
         if daily is not None:
             st.caption("시장별 정규장 분봉으로 계산한 일별 누적 모의 결과입니다.")
             for group in daily["groups"]:
-                if group.get("kind") == "box-boundaries":
+                if group.get("kind") in ("box-boundaries", "five"):
                     continue
                 st.markdown(f"**{group['title']}**")
                 market = group.get("market", "미국")
