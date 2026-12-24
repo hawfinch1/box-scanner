@@ -110,10 +110,10 @@ def load_us():
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def load_daily_research():
+def load_daily_research(filename="strategy_research_daily.json?research=six-v2"):
     url = (
         "https://raw.githubusercontent.com/hawfinch1/box-scanner/"
-        "strategy-research-data/strategy_research_daily.json?research=six-v2"
+        f"strategy-research-data/{filename}"
     )
     try:
         response = requests.get(url, timeout=(2, 3))
@@ -141,13 +141,27 @@ st.title("📦 박스권 스캐너")
 st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **횡보 후보** 종목을 찾아줍니다. "
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
 with st.expander("전략 연구실 · 백테스트 결과"):
-    five_tab, daily_tab, boundaries_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
-        ["6개 전략 비교", "매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
+    matrix_tab, five_tab, daily_tab, boundaries_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
+        ["하단 매수·매도 조합", "6개 전략 비교", "매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
     )
     snapshot = load_daily_research()
     if snapshot is not None:
         st.session_state["public_strategy_daily"] = snapshot
     daily = snapshot or st.session_state.get("public_strategy_daily")
+    with matrix_tab:
+        st.caption("국내 D 반복 지지선과 나스닥 5분 고가 회복을 기준으로 신규 매수 5개와 매도 5개를 비교함. 시장별 30개 조합.")
+        st.caption("시드 1,000만원 · 회당 50만원 · 현금 15% · 편도 수수료와 체결 오차 각 0.05% · 신호 확인 후 다음 분봉 시가 체결")
+        st.caption("승률은 매도 체결 기준이며 분할 매도는 건별 집계. 시장 상대강도는 KODEX 200·QQQ 대비 당일 수익률. 과거 종목 목록이 없는 날은 최초 확보 목록 사용.")
+        matrix = load_daily_research("strategy_rebound_matrix.json")
+        if not matrix or not matrix["groups"]:
+            st.info("하단 매수·매도 조합 집계를 기다리는 중입니다.")
+        for group in (matrix or {}).get("groups", []):
+            st.markdown(f"**{group['market']}**")
+            st.caption(
+                f"{group['start']} ~ {group['through']} · {group['sessions']}거래일 · "
+                f"마지막 거래일 분봉 {group['covered']:,}/{group['requested']:,}종목"
+            )
+            research_table(sorted(group["rows"], key=lambda row: row["총수익률(%)"], reverse=True))
     with five_tab:
         st.caption("국내·나스닥 각각 전략당 1,000만원 · 1회 50만원 한도 · 현금 15% 유지 · 편도 수수료와 체결 오차 각 0.05%")
         st.caption("A 기존 · D 최소 20일, 양쪽 2회 터치, 거래대금 절반, 반복 지지선 반등 · E는 D에 상단 1% 돌파 재확인과 추세 완화 적용")

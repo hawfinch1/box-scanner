@@ -58,6 +58,7 @@ class Settings:
     rebound_wick_cap: bool = False
     upper_repeated_resistance: bool = False
     five_case: str = ""
+    research_exit: str = ""
 
 
 def exchange(start, end):
@@ -364,6 +365,24 @@ def exit_reason(lot, bar, cfg, volume, age, qqq):
         stop = lot["lo"] * (1 - cfg.stop / 100)
         if bar.Low <= stop:
             return "하단 이탈"
+        if lot["strategy"] == DOWN and cfg.research_exit:
+            risk = entry - stop
+            if cfg.research_exit == "support":
+                minute = bar.Index
+                consecutive = lot.get("last_minute")
+                lot["under"] = (lot.get("under", 0) if consecutive and
+                                pd.Timestamp(consecutive) + MIN == minute else 0) + 1 if px < lot["lo"] else 0
+                lot["last_minute"] = minute.isoformat()
+                if lot["under"] >= 3:
+                    return "지지선 아래 3분 마감"
+            elif cfg.research_exit == "time" and age == 1:
+                if bar.High >= entry + risk * .3:
+                    lot["progress"] = True
+                if bar.Index >= pd.Timestamp(lot["entered"]) + 59 * MIN and not lot.get("progress"):
+                    return "60분 내 0.3R 미달"
+            elif cfg.research_exit == "trail" and lot["peak"] >= entry + risk:
+                if px <= lot["peak"] * .993:
+                    return "1R 이후 최고가 대비 0.7% 하락"
         if lot["strategy"] == OLD:
             if bar.High >= lot["hi"]:
                 return "상단 도달"
@@ -373,7 +392,7 @@ def exit_reason(lot, bar, cfg, volume, age, qqq):
                 lot["half"] = True
             if age > 3 and not lot["half"]:
                 return "3거래일 0.5R 미달"
-            if bar.High >= entry + risk:
+            if bar.High >= entry + risk and cfg.research_exit != "trail":
                 return (
                     PARTIAL_TAKE
                     if cfg.rebound_partial
@@ -640,6 +659,7 @@ def replay(symbols, start, end, cfg=Settings(), progress=None, *, state=None, pr
                     "lo": lo,
                     "hi": hi,
                     "entry": price,
+                    "entered": t.isoformat(),
                     "qty": qty,
                     "cost": unit * qty,
                     "score": score,
