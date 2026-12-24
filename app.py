@@ -17,12 +17,14 @@ if getattr(auto_strategy, "RULES_VERSION", None) != "turnover-and-alignment-v6":
     import importlib
     importlib.reload(auto_strategy)
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 22:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 23:
     import importlib
+    import kr_auto_ui
     import paper_market
     import paper_client
     importlib.reload(paper_client)
     importlib.reload(paper_market)
+    importlib.reload(kr_auto_ui)
     importlib.reload(account_ui)
 from touch_markers import add_touch_markers
 import indicators as indicator_module
@@ -116,7 +118,7 @@ def load_daily_research(filename="strategy_research_daily.json?research=six-v2")
         f"strategy-research-data/{filename}"
     )
     try:
-        response = requests.get(url, timeout=(2, 3))
+        response = requests.get(url, params={"v": int(dt.datetime.now(dt.timezone.utc).timestamp()) // 300} if filename == "strategy_rebound_matrix.json" else None, timeout=(2, 3))
         response.raise_for_status()
         payload = response.json()
         if payload["version"] == 1 and isinstance(payload["groups"], list):

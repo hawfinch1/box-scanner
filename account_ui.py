@@ -16,7 +16,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 22
+ACCOUNT_UI_VERSION = 23
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "나스닥 자동매매", "국내 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
