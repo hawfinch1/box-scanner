@@ -1,5 +1,6 @@
 """Run one worker per deployment: python auto_worker.py (same Secrets as Streamlit)."""
 import datetime as dt
+import argparse
 import logging
 import json
 import sqlite3
@@ -18,6 +19,7 @@ import requests
 from exchange_calendars import get_calendar
 
 import auto_strategy as rules
+from rebound_live import confirm_rebound_high, fetch_rebound_bars
 import box
 from paper_client import AccountClient, configuration
 from paper_intraday import parse_quote
@@ -237,6 +239,7 @@ def watch_tick(client, scanner, previous):
     if not quotes:
         return
     fx, fx_day = fx_for(today-dt.timedelta(days=1))
+    rebound_charts = {}
     marks = {'us:'+k:str(q['price']*fx) for k,q in quotes.items()}
 
     def trade(uid, symbol, strategy, side, why, lot=None):
@@ -300,11 +303,23 @@ def watch_tick(client, scanner, previous):
             before = previous.get(key)
             if before and q['observed_at'] <= before[0]:
                 continue
-            rebound_state, rebound = None, False
+            rebound_state, rebound, pending = None, False, None
             if rebound_ready and rebound_low is not None:
                 minute = pd.Timestamp(q['observed_at']).floor('min')
-                rebound_state, rebound = rules.rebound_signal(before[2] if before else None,
-                                                              minute,q['price'],hi,rebound_low)
+                rebound_state, setup = rules.rebound_signal(
+                    before[2] if before else None, minute, q['price'], hi, rebound_low)
+                pending = before[3] if before and len(before) > 3 else None
+                one = pd.Timedelta(minutes=1)
+                if setup and pending is None:
+                    pending = minute, minute - one
+                if pending and minute == now.floor('min'):
+                    charts = None
+                    if minute - one == pending[1] + one:
+                        if sym not in rebound_charts:
+                            rebound_charts[sym] = fetch_rebound_bars(sym)
+                        charts = rebound_charts[sym]
+                    pending, rebound = confirm_rebound_high(
+                        pending, minute, q['price'], rebound_low, hi, charts)
             upper = bool(before and upper_ready and before[1] < hi*Decimal('1.02') <= q['price'])
             if upper or rebound:
                 for strategy, triggered in (('상단 돌파',upper),('하단 반등',rebound)):
@@ -320,14 +335,19 @@ def watch_tick(client, scanner, previous):
                                 marks[mark_key] = str(Decimal(str(closed_mark(region,symbol,today))) *
                                                       (fx if region=='us' else 1))
                         marked = True
-                    reason = '하단 반등 매수 · 아래꼬리 기준 · 1분봉 2개 확인' if strategy == '하단 반등' else strategy+' 매수'
+                    reason = '하단 반등 매수 · 직전 5분 고가 회복' if strategy == '하단 반등' else strategy+' 매수'
                     trade(uid,sym,strategy,'buy',reason)
-            previous[key] = (q['observed_at'],q['price'],rebound_state)
+            previous[key] = (q['observed_at'],q['price'],rebound_state,pending)
 
 
 def main():
-    logging.basicConfig(level=logging.INFO)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--log-file', type=Path)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, filename=args.log_file, encoding='utf8',
+                        format='%(asctime)s %(levelname)s %(message)s')
     client = AccountClient(configuration())
+    LOG.info('worker version=%s', rules.RULES_VERSION)
     scanner = Scanner()
     Thread(target=scanner.run,daemon=True).start()
     previous = {}

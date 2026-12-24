@@ -121,6 +121,7 @@ class Scanner:
         self.names = {}
         self.frames = {}
         self.boxes = {}
+        self.support_boxes = {}
         self.prechecks = set()
         self.marks = {}
         self.previous = {}
@@ -141,6 +142,7 @@ class Scanner:
             raise ValueError("국내 직전 거래일 확정 일봉 없음")
         self.day = day
         self.boxes = {}
+        self.support_boxes = {}
         self.previous = {}
         self.prechecks = {
             code for code, frame in self.frames.items()
@@ -157,6 +159,15 @@ class Scanner:
             if found:
                 lo, hi, wick = (D(str(p)) if p is not None else None for p in found)
                 self.boxes[code] = (lo, hi, wick, *rules.trends(frame, upper_include_120=False))
+
+        for code in sorted((quotes.keys() & self.frames.keys()) - self.support_boxes.keys()):
+            quote = quotes[code]
+            frame = self.frames[code]
+            found = rules.domestic_support_box(
+                frame, day.date(), float(quote["price"]), quote["volume"], min_value / 2)
+            if found:
+                support, upper = found
+                self.support_boxes[code] = (support, upper, rules.trends(frame, upper_include_120=False)[1])
 
     def trade(self, client, uid, code, quote, strategy, side, reason, lo, hi, lot=None, quotes=None):
         identity = uuid.uuid5(uuid.NAMESPACE_URL, f"kr|{uid}|{code}|{side}|{quote['observed_at']}")
@@ -201,16 +212,28 @@ class Scanner:
             uid, changed_at = cfg["user_id"], cfg["changed_at"]
             marks = {code: quotes[code] for user, code in owned if user == uid and code in quotes}
             missing_mark = any(user == uid and code not in marks for user, code in owned)
-            for code in sorted(self.boxes.keys() & quotes.keys()):
+            for code in sorted((self.boxes.keys() | self.support_boxes.keys()) & quotes.keys()):
                 quote = quotes[code]
                 if pd.Timestamp(quote["observed_at"]) <= pd.Timestamp(changed_at):
                     continue
                 key = (uid, changed_at, code)
-                self.previous[key], signals = entry_signals(self.previous.get(key), quote, self.boxes[code])
+                prior_upper, prior_lower = self.previous.get(key, (None, None))
+                top = self.boxes.get(code)
+                bottom = self.support_boxes.get(code)
+                upper_state, lower_state = prior_upper, prior_lower
+                signals = []
+                if top:
+                    lo, hi, _, enabled, _ = top
+                    upper_state, signals = entry_signals(prior_upper, quote, (lo, hi, None, enabled, False))
+                if bottom:
+                    support, hi, enabled = bottom
+                    lower_state, lower_signals = entry_signals(prior_lower, quote, (support, hi, support, False, enabled))
+                    signals.extend(lower_signals)
+                self.previous[key] = upper_state, lower_state
                 if missing_mark or (uid, code) in owned or not signals:
                     continue
                 strategy, lo, hi = signals[0]
-                if self.trade(client, uid, code, quote, strategy, "buy", strategy + " 매수", lo, hi, quotes=marks):
+                if self.trade(client, uid, code, quote, strategy, "buy", ("하단 반등 매수 · D 반복 지지선" if strategy == "하단 반등" else strategy + " 매수"), lo, hi, quotes=marks):
                     owned.add((uid, code))
                     marks[code] = quote
 
@@ -246,6 +269,18 @@ class Scanner:
              "관측 시각": self.marks.get(code, {}).get("at")}
             for code,(lo,hi,wick,upper,rebound) in sorted(self.boxes.items())
         ]
+        by_code = {row["코드"]: row for row in candidates}
+        for row in candidates:
+            row["하단 추세"] = False
+            row["반복 지지선(원)"] = None
+            row["하단 전략 상단(원)"] = None
+        for code, (support, upper, enabled) in self.support_boxes.items():
+            mark = self.marks.get(code, {})
+            row = by_code.setdefault(code, {"종목": self.names[code], "코드": code,
+                "하단(원)": None, "상단(원)": None, "아래꼬리(원)": None,
+                "상단 추세": False, "관측가(원)": mark.get("price"), "관측 시각": mark.get("at")})
+            row.update({"반복 지지선(원)": float(support), "하단 전략 상단(원)": float(upper), "하단 추세": enabled})
+        candidates = list(by_code.values())
         status = dict(id=1, checked_at=now.isoformat(), market_open=bool(regular and not closing),
                       requested=requested, fresh=fresh, analyzed=analyzed, elapsed=round(time.monotonic()-start, 2),
                       ready=bool(analyzed), candidates=candidates, marks=self.marks)
@@ -267,6 +302,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     log_file = {} if args.probe else {"filename": ROOT / "kr-auto-worker.log", "encoding": "utf-8"}
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", **log_file)
+    LOG.info("worker version=kr-rebound-support-d-v2")
     scanner = Scanner()
     if args.probe:
         scanner.tick()

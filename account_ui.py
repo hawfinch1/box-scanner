@@ -725,7 +725,7 @@ def render_auto_scan(client, enabled):
         st.caption(f"최근 스캔 {_auto_kst(scan_at)} KST · 최신 시세 {row['fresh']}/{row['universe']}종목 · "
                    f"현재 조건 충족 {row['candidates']}종목 · {row['elapsed']}초")
     snapshots = row.get("candidate_rows") or []
-    st.caption("하단 반등은 아래꼬리 확인선 위에서 관측 시세 기준 1분봉 2개가 마감되면 매수합니다.")
+    st.caption("하단 반등은 아래꼬리 위 0.5%에서 1분봉 2개를 확인한 뒤, 10분 안에 직전 5분 고가를 종가로 넘으면 매수합니다. 최신 분봉이 없으면 진입을 건너뜁니다.")
     if snapshots:
         price_column = st.column_config.NumberColumn(format="$%.2f")
         st.dataframe([_auto_watch_row(snapshot, now, connected and market_open and scan_current, enabled)

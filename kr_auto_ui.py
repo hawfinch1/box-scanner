@@ -70,6 +70,7 @@ def render(client):
     if new_state is not None:
         client.rpc(TABLE + "settings", {"p_enabled": new_state, "p_target": selected})
         st.rerun()
+    st.caption("하단 D 반복 지지선 · 최소 20거래일 · 양쪽 2회 터치 · 거래대금 125만 달러 상당 · 0.5% 반등 확인")
     st.caption("신규 진입을 중지하면 기존 국내 자동매매 보유 종목의 매도 감시는 계속됨.")
     if st.button("국내 자동매매 현황 새로고침"):
         st.rerun()
@@ -78,7 +79,9 @@ def render(client):
     candidates = (status or {}).get("candidates", [])
     if candidates:
         frame = pd.DataFrame(candidates)
-        for column in ("하단(원)", "상단(원)", "아래꼬리(원)", "관측가(원)"):
+        for column in ("하단(원)", "상단(원)", "아래꼬리(원)", "관측가(원)", "반복 지지선(원)", "하단 전략 상단(원)"):
+            if column not in frame:
+                continue
             frame[column] = frame[column].map(lambda value: won(value) if pd.notna(value) else "—")
         frame["관측 시각"] = frame["관측 시각"].map(show_time)
         st.dataframe(frame, hide_index=True)
