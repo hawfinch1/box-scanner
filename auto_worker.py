@@ -19,9 +19,9 @@ import requests
 from exchange_calendars import get_calendar
 
 import auto_strategy as rules
-from rebound_live import confirm_rebound_high, fetch_rebound_bars
+from rebound_live import QQQ_FILTER_KEY, beats_qqq, confirm_rebound_high, fetch_rebound_bars
 import box
-from paper_client import AccountClient, configuration
+from paper_client import AccountClient, AccountError, configuration
 from paper_intraday import parse_quote
 from paper_market import exchange_rate, confirmed_prices
 
@@ -240,6 +240,18 @@ def watch_tick(client, scanner, previous):
         return
     fx, fx_day = fx_for(today-dt.timedelta(days=1))
     rebound_charts = {}
+
+    @lru_cache(maxsize=None)
+    def qqq_filter_enabled(uid):
+        try:
+            rows = client.rows("paper_preferences", params={"user_id": "eq." + uid, "select": "settings"},
+                               service=True)
+        except AccountError:
+            LOG.warning("계정의 상대강도 설정을 확인할 수 없어 하단 진입을 건너뜀")
+            return None
+        settings = rows[0].get("settings") if rows else None
+        return isinstance(settings, dict) and settings.get(QQQ_FILTER_KEY) is True
+
     marks = {'us:'+k:str(q['price']*fx) for k,q in quotes.items()}
 
     def trade(uid, symbol, strategy, side, why, lot=None):
@@ -304,6 +316,7 @@ def watch_tick(client, scanner, previous):
             if before and q['observed_at'] <= before[0]:
                 continue
             rebound_state, rebound, pending = None, False, None
+            relative_filter = False
             if rebound_ready and rebound_low is not None:
                 minute = pd.Timestamp(q['observed_at']).floor('min')
                 rebound_state, setup = rules.rebound_signal(
@@ -318,8 +331,20 @@ def watch_tick(client, scanner, previous):
                         if sym not in rebound_charts:
                             rebound_charts[sym] = fetch_rebound_bars(sym)
                         charts = rebound_charts[sym]
+                    start = pending[0]
                     pending, rebound = confirm_rebound_high(
                         pending, minute, q['price'], rebound_low, hi, charts)
+                    if rebound:
+                        relative_filter = qqq_filter_enabled(uid)
+                        if relative_filter is True:
+                            if "QQQ" not in rebound_charts:
+                                rebound_charts["QQQ"] = fetch_rebound_bars("QQQ")
+                            opening = CAL.session_open(pd.Timestamp(today))
+                            rebound = beats_qqq(charts, rebound_charts["QQQ"], opening, minute - one)
+                        elif relative_filter is None:
+                            rebound = False
+                        if not rebound:
+                            pending = (start, minute - one)
             upper = bool(before and upper_ready and before[1] < hi*Decimal('1.02') <= q['price'])
             if upper or rebound:
                 for strategy, triggered in (('상단 돌파',upper),('하단 반등',rebound)):
@@ -336,6 +361,8 @@ def watch_tick(client, scanner, previous):
                                                       (fx if region=='us' else 1))
                         marked = True
                     reason = '하단 반등 매수 · 직전 5분 고가 회복' if strategy == '하단 반등' else strategy+' 매수'
+                    if strategy == '하단 반등' and relative_filter:
+                        reason += ' · QQQ 상대강도 통과'
                     trade(uid,sym,strategy,'buy',reason)
             previous[key] = (q['observed_at'],q['price'],rebound_state,pending)
 

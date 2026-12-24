@@ -16,7 +16,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 23
+ACCOUNT_UI_VERSION = 24
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "나스닥 자동매매", "국내 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -654,6 +654,19 @@ def render_auto_settings(client, user_id):
     if actions.button("신규 진입 중지" if enabled else "전체 후보 가상 자동매매 시작"):
         client.rpc("paper_auto_enable", {"p_enabled": not enabled, "p_target": target})
         st.rerun()
+    from preset_ui import read_document, write_document
+    from rebound_live import QQQ_FILTER_KEY
+
+    preferences = read_document(client)
+    saved_filter = preferences.get(QQQ_FILTER_KEY) is True
+    with st.form("nasdaq_qqq_filter"):
+        use_filter = st.toggle("하단 반등 매수에 QQQ 상대강도 적용", value=saved_filter)
+        st.caption("직전 확정 1분봉 기준으로 종목의 시가 대비 수익률이 QQQ보다 높을 때만 신규 하단 반등 매수함. 시세가 없으면 해당 매수는 대기함.")
+        save_filter = st.form_submit_button("QQQ 상대강도 설정 저장")
+    if save_filter:
+        if saved_filter != use_filter:
+            write_document(client, user_id, dict(read_document(client), **{QQQ_FILTER_KEY: use_filter}))
+        st.success("QQQ 상대강도 필터 " + ("켜짐" if use_filter else "꺼짐"))
     render_auto_report(client, user_id)
     render_auto_scan(client, enabled)
 

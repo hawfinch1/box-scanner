@@ -6,7 +6,7 @@ import box
 from indicators import indicators
 
 TARGETS = (1.5, 2.0, 3.0, 3.5)
-RULES_VERSION = "nasdaq-rebound-five-minute-v7"
+RULES_VERSION = "nasdaq-rebound-qqq-v8"
 LIVE_MIN_TURNOVER_USD = 2_500_000
 
 LOWER_CONFIRMATION = D('1.005')

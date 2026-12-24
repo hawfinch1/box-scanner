@@ -4,6 +4,25 @@ import pandas as pd
 import requests
 
 
+QQQ_FILTER_KEY = "nasdaq_qqq_relative_strength"
+
+
+def beats_qqq(stock, benchmark, opening_minute, signal_minute):
+    if stock is None or benchmark is None or signal_minute < opening_minute:
+        return False
+    try:
+        stock_open = Decimal(str(stock.at[opening_minute, "open"]))
+        stock_close = Decimal(str(stock.at[signal_minute, "close"]))
+        qqq_open = Decimal(str(benchmark.at[opening_minute, "open"]))
+        qqq_close = Decimal(str(benchmark.at[signal_minute, "close"]))
+    except (KeyError, ArithmeticError, ValueError):
+        return False
+    prices = (stock_open, stock_close, qqq_open, qqq_close)
+    return all(price.is_finite() and price > 0 for price in prices) and (
+        stock_close * qqq_open > qqq_close * stock_open
+    )
+
+
 def fetch_rebound_bars(symbol):
     ticker = symbol.removesuffix(".O").replace(".", "-")
     if not ticker or not all(c.isalnum() or c == "-" for c in ticker):

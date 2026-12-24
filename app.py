@@ -13,11 +13,11 @@ import box
 import history_cases
 import outcomes
 import auto_strategy
-if getattr(auto_strategy, "RULES_VERSION", None) != "turnover-and-alignment-v6":
+if getattr(auto_strategy, "RULES_VERSION", None) != "nasdaq-rebound-qqq-v8":
     import importlib
     importlib.reload(auto_strategy)
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 23:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 24:
     import importlib
     import kr_auto_ui
     import paper_market
@@ -163,6 +163,19 @@ with st.expander("전략 연구실 · 백테스트 결과"):
                 f"{group['start']} ~ {group['through']} · {group['sessions']}거래일 · "
                 f"마지막 거래일 분봉 {group['covered']:,}/{group['requested']:,}종목"
             )
+            if group["market"] == "나스닥":
+                st.markdown("**QQQ 상대강도 켜짐·꺼짐 비교**")
+                st.caption("두 조건 모두 1R 전량 익절을 적용한 1분봉 백테스트이며, 매일 누적 갱신함.")
+                comparison = {
+                    "시장별 기준 / 1R 전량": "꺼짐 · 기존 5분 고가 회복",
+                    "시장 상대강도 / 1R 전량": "켜짐 · QQQ보다 강할 때만 매수",
+                }
+                cases = {row["조건"]: row for row in group["rows"]}
+                research_table([
+                    dict(cases[name], 조건=label)
+                    for name, label in comparison.items() if name in cases
+                ])
+                st.markdown("**나스닥 전체 조합**")
             research_table(sorted(group["rows"], key=lambda row: row["총수익률(%)"], reverse=True))
     with five_tab:
         st.caption("국내·나스닥 각각 전략당 1,000만원 · 1회 50만원 한도 · 현금 15% 유지 · 편도 수수료와 체결 오차 각 0.05%")

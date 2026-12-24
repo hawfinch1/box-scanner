@@ -119,7 +119,7 @@ class StrategyRules(unittest.TestCase):
                 self.assertEqual(scanner.stats['candidate_rows'][0]['code'], 'AAPL')
         cfg = {'enabled': True, 'changed_at': (clock-pd.Timedelta(minutes=10)).isoformat(),
                'user_id': 'user-1'}
-        records = {'paper_auto_config': [cfg], 'paper_auto_lots': [], 'paper_positions': []}
+        records = {'paper_auto_config': [cfg], 'paper_auto_lots': [], 'paper_positions': [], 'paper_preferences': []}
         client.rows.side_effect = lambda table, **kwargs: records[table]
         previous = {}
 
@@ -181,8 +181,29 @@ class StrategyRules(unittest.TestCase):
             {"high": [98.6] * 5 + [98.9], "low": [98.0] * 6,
              "close": [98.5] * 5 + [98.8]},
             index=pd.date_range(clock + pd.Timedelta(minutes=10), periods=6, freq="min"))
-        with patch.object(w, "fetch_rebound_bars", return_value=bars):
+        setup = previous.copy()
+        opening = w.CAL.session_open(pd.Timestamp(day))
+        session_bars = bars.copy()
+        session_bars.loc[opening, "open"] = 100
+        qqq = pd.DataFrame({"open": [100, 100], "close": [100, 101]},
+                           index=[opening, bars.index[-1]])
+        records["paper_preferences"] = [{"settings": {w.QQQ_FILTER_KEY: True}}]
+        with patch.object(w, "fetch_rebound_bars", side_effect=lambda key: qqq if key == "QQQ" else session_bars):
             tick('98.80', 16)
+        client.rpc.assert_not_called()
+        previous.clear()
+        previous.update(setup)
+        qqq.iloc[-1, qqq.columns.get_loc("close")] = 97
+        with patch.object(w, "fetch_rebound_bars", side_effect=lambda key: qqq if key == "QQQ" else session_bars):
+            tick('98.80', 16)
+        self.assertIn("QQQ 상대강도 통과", client.rpc.call_args.args[1]["p"]["reason"])
+        client.rpc.reset_mock()
+        previous.clear()
+        previous.update(setup)
+        records["paper_preferences"] = []
+        with patch.object(w, "fetch_rebound_bars", return_value=bars) as fetch:
+            tick('98.80', 16)
+        fetch.assert_called_once_with(symbol)
         client.rpc.assert_called_once()
         rebound = client.rpc.call_args.args[1]['p']
         self.assertEqual((rebound['strategy'], rebound['lo'], rebound['hi']),
