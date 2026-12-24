@@ -25,7 +25,7 @@ def fills(client, owner, since):
     client_user = {"user_id": "eq." + owner}
     orders = client.rows("paper_orders", params={
         **client_user, "status": "eq.filled", "placed_at": "gte." + since.isoformat(),
-        "select": "id,region,code,side,quantity,price,realized_pnl,placed_at,message",
+        "select": "id,region,code,name,side,quantity,price,realized_pnl,placed_at,message",
         "order": "placed_at.asc,id.asc",
     }, service=True)
     orders = [o for o in orders if not (o.get("message") or "").startswith("가상 강제")]
@@ -44,36 +44,62 @@ def fills(client, owner, since):
     try:
         domestic = client.rows("paper_kr_auto_fills", params={
             **client_user, "placed_at": "gte." + since.isoformat(),
-            "select": "id,code,side,quantity,price,realized_pnl,placed_at,strategy,message",
+            "select": "id,code,side,quantity,price,realized_pnl,placed_at,strategy,message,paper_kr_auto_lots(name,lo,hi)",
             "order": "placed_at.asc,id.asc",
         }, service=True)
     except AccountError as exc:
         if exc.code not in ("PGRST205", "42P01"):
             raise
         domestic = []
-    found.extend((dict(row, region="kr"), [row["strategy"]]) for row in domestic)
+    for row in domestic:
+        lot = row.get("paper_kr_auto_lots") or {}
+        found.append((dict(row, region="kr", name=lot.get("name"),
+                           lower=lot.get("lo"), upper=lot.get("hi")), [row["strategy"]]))
     return sorted(found, key=lambda item: (dt.datetime.fromisoformat(item[0]["placed_at"]), item[0]["id"]))
 
 
-def message(order, strategies):
-    direction = {"buy": "매수", "sell": "매도"}[order["side"]]
+def card(order, strategies):
+    buy = order["side"] == "buy"
+    action = "매수" if buy else "매도"
+    domestic = order["region"] == "kr"
+    market = "국내" if domestic else "나스닥"
     value = Decimal(str(order["price"]))
-    price = f"{value:,.0f}원" if order["region"] == "kr" else f"${value:,.2f}"
+    price = f"{value:,.0f}원" if domestic else f"${value:,.2f}"
+    name = (order.get("name") or "").strip()
+    title = name if name and name != order["code"] else f"종목명 미등록 ({order['code']})"
+    gross = value * int(order["quantity"])
+    gross_text = f"{gross:,.0f}원" if domestic else f"${gross:,.2f}"
+    fields = [
+        {"name": "수량", "value": f"{order['quantity']:,}주", "inline": True},
+        {"name": "체결가", "value": price, "inline": True},
+        {"name": "체결금액", "value": gross_text, "inline": True},
+        {"name": "전략", "value": " / ".join(strategies), "inline": True},
+    ]
+    reason = order.get("message")
+    if reason:
+        fields.append({"name": f"{action} 근거", "value": reason[:1024]})
+    if domestic and buy and reason and "D 반복 지지선" in reason:
+        lower, upper = order.get("lower"), order.get("upper")
+        if lower is not None and upper is not None:
+            fields.append({"name": "매수 당시 박스", "value":
+                           f"반복 지지선 {Decimal(str(lower)):,.0f}원 · 상단 {Decimal(str(upper)):,.0f}원"})
+    pnl = order.get("realized_pnl")
+    if not buy and pnl is not None:
+        fields.append({"name": "실현손익", "value": f"{Decimal(str(pnl)):+,.0f}원"})
     when = dt.datetime.fromisoformat(order["placed_at"]).astimezone(KST)
-    market = "국내" if order["region"] == "kr" else "나스닥"
-    lines = [f"**{market} 모의 자동매매 {direction} 체결** · {order['code']}",
-             f"{' / '.join(strategies)} · {order['quantity']:,}주 × {price}",
-             when.strftime("%Y-%m-%d %H:%M:%S KST")]
-    if order.get("message"):
-        lines.append(order["message"])
-    if direction == "매도" and order.get("realized_pnl") is not None:
-        pnl = Decimal(str(order["realized_pnl"]))
-        lines.append(f"실현손익 {pnl:+,.0f}원")
-    return "\n".join(lines)
+    return {
+        "title": f"{title} · {action} 체결",
+        "description": f"{market} 모의 자동매매 · {order['code']}",
+        "color": 0xC64A46 if buy else 0x2965B8,
+        "fields": fields,
+        "footer": {"text": when.strftime("%Y-%m-%d %H:%M:%S KST")},
+    }
 
 
 def deliver(client, url, owner, state, enabled_at, now):
     state.execute("CREATE TABLE IF NOT EXISTS delivery (id TEXT PRIMARY KEY)")
+    state.execute("CREATE TABLE IF NOT EXISTS discord_receipts (id TEXT PRIMARY KEY, "
+                  "message_id TEXT NOT NULL, channel_id TEXT NOT NULL)")
     state.execute("CREATE TABLE IF NOT EXISTS cursor_state (id INTEGER PRIMARY KEY, start TEXT, checked TEXT)")
     state.execute("INSERT OR IGNORE INTO cursor_state VALUES (1, ?, ?)",
                   (enabled_at.isoformat(), enabled_at.isoformat()))
@@ -85,7 +111,7 @@ def deliver(client, url, owner, state, enabled_at, now):
         if state.execute("SELECT 1 FROM delivery WHERE id=?", (oid,)).fetchone():
             continue
         response = requests.post(url, params={"wait": "true"}, json={
-            "content": message(order, strategies), "allowed_mentions": {"parse": []},
+            "embeds": [card(order, strategies)], "allowed_mentions": {"parse": []},
         }, timeout=(5, 10), allow_redirects=False)
         if response.status_code == 429:
             retry = float(response.json().get("retry_after", 60))
@@ -94,6 +120,13 @@ def deliver(client, url, owner, state, enabled_at, now):
             LOG.warning("Discord 전송 실패 HTTP %s", response.status_code)
             return 60
         state.execute("INSERT INTO delivery VALUES (?)", (oid,))
+        try:
+            receipt = response.json()
+        except ValueError:
+            receipt = {}
+        if isinstance(receipt, dict) and receipt.get("id") and receipt.get("channel_id"):
+            state.execute("INSERT INTO discord_receipts VALUES (?, ?, ?)",
+                          (oid, receipt["id"], receipt["channel_id"]))
         state.commit()
     state.execute("UPDATE cursor_state SET checked=? WHERE id=1", (now.isoformat(),))
     state.commit()

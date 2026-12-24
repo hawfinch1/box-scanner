@@ -741,8 +741,15 @@ def render_auto_scan(client, enabled):
     if lots:
         quotes = {item.get("symbol") or f"{item.get('code')}.O": item for item in snapshots}
         st.caption("수익률은 달러 주가 기준이며, 거래일은 매수일을 포함합니다.")
-        st.dataframe([_auto_lot_row(lot, quotes.get(lot["symbol"], {}), calendar, session, now)
-                      for lot in lots], hide_index=True, column_config={
+        holdings = [_auto_lot_row(lot, quotes.get(lot["symbol"], {}), calendar, session, now)
+                    for lot in lots]
+        cost, value = st.columns(2)
+        cost.metric("보유 매수금액 합계", f"${sum(row['매수금액'] for row in holdings):,.2f}")
+        marked = [row["평가금액"] for row in holdings if row["평가금액"] is not None]
+        value.metric("보유 평가금액 합계", f"${sum(marked):,.2f}" if len(marked) == len(holdings) else "시세 확인 중")
+        st.dataframe(holdings, hide_index=True, column_config={
+                          "매수금액": st.column_config.NumberColumn(format="$%.2f"),
+                          "평가금액": st.column_config.NumberColumn(format="$%.2f"),
                           "매수가": st.column_config.NumberColumn(format="$%.2f"),
                           "관측가": st.column_config.NumberColumn(format="$%.2f"),
                           "수익률(%)": st.column_config.NumberColumn(format="%+.2f%%"),
@@ -759,6 +766,7 @@ def render_auto_scan(client, enabled):
     if fills:
         st.dataframe(fills, hide_index=True, column_config={
             "체결가": st.column_config.NumberColumn(format="$%.2f"),
+            "체결금액": st.column_config.NumberColumn(format="$%.2f"),
             "실현손익(원)": st.column_config.NumberColumn(format="%,.0f"),
         })
     else:
@@ -826,7 +834,8 @@ def _auto_lot_row(lot, quote, calendar, session, now):
         if lot["strategy"] == "하단 반등":
             threshold += f" · ${float(lot['lo']) * .99:,.2f} 손절"
     return {"종목": quote.get("name") or lot["symbol"].split(".")[0], "매수 전략": lot["strategy"],
-            "수량": lot["qty"], "매수가": entry, "관측가": price, "가격 기준": price_basis,
+            "수량": lot["qty"], "매수가": entry, "매수금액": entry * lot["qty"],
+            "관측가": price, "평가금액": price * lot["qty"] if price is not None else None, "가격 기준": price_basis,
             "수익률(%)": (price / entry - 1) * 100 if price else None,
             "보유 거래일": sessions, "매도 조건": threshold + " · 20거래일 만기"}
 
@@ -844,6 +853,6 @@ def _auto_fills(client):
             strategy = " · ".join(dict.fromkeys(item["strategy"] for item in (lot if isinstance(lot, list) else [lot])))
             fills.append({"시각(KST)": _auto_kst(order["quote_fetched_at"]), "종목": f"{order['name']} ({order['code']})",
                           "구분": "매수" if side == "buy" else "매도", "전략": strategy, "수량": order["quantity"],
-                          "체결가": float(order["price"]), "사유": order["message"],
+                          "체결가": float(order["price"]), "체결금액": float(order["price"]) * order["quantity"], "사유": order["message"],
                           "실현손익(원)": round(float(order["realized_pnl"])) if order["realized_pnl"] is not None else None})
     return sorted(fills, key=lambda fill: fill["시각(KST)"], reverse=True)[:20]

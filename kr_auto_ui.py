@@ -31,7 +31,7 @@ def render(client):
         raise
     status = next(iter(client.rows(TABLE + "status")), None)
     lots = client.rows(TABLE + "lots", params={"closed": "is.null", "order": "bought.desc,id"})
-    fills = client.rows(TABLE + "fills", params={"order": "placed_at.desc,id.desc"})
+    fills = client.rows(TABLE + "fills", params={"order": "placed_at.desc,id.desc", "select": "*,paper_kr_auto_lots(name)"})
     marks = (status or {}).get("marks", {})
     known = [(lot, marks.get(lot["symbol"])) for lot in lots]
     missing = sum(mark is None for _, mark in known)
@@ -89,9 +89,16 @@ def render(client):
         st.info("최근 스캔에서 표시할 감시 종목이 없음.")
     st.markdown("#### 국내 자동매매 보유 현황")
     if known:
+        cost = sum(lot["entry"] * lot["qty"] for lot, _ in known)
+        invested, marked = st.columns(2)
+        invested.metric("보유 매수금액 합계", won(cost))
+        marked.metric("보유 평가금액 합계", "시세 확인 중" if missing else won(cost + unrealized))
         st.dataframe(pd.DataFrame([
             {"종목": f"{lot['name']} ({lot['symbol']})", "전략": lot["strategy"],
              "수량": lot["qty"], "매수가": won(lot["entry"]),
+             "매수금액": won(lot["entry"] * lot["qty"]),
+             "평가금액": won(mark["price"] * lot["qty"]) if mark else "—",
+             "수익률": f"{(mark['price'] / lot['entry'] - 1):+.2%}" if mark else "—",
              "관측가": won(mark["price"]) if mark else "—",
              "관측 시각": show_time(mark["at"]) if mark else "—",
              "평가손익": won((mark["price"]-lot["entry"])*lot["qty"]) if mark else "—"}
@@ -102,9 +109,9 @@ def render(client):
     st.markdown("#### 국내 자동매매 체결")
     if fills:
         st.dataframe(pd.DataFrame([
-            {"체결 시각(KST)": show_time(row["placed_at"]), "코드": row["code"],
+            {"체결 시각(KST)": show_time(row["placed_at"]), "종목": f"{(row.get('paper_kr_auto_lots') or {}).get('name') or row['code']} ({row['code']})",
              "구분": "매수" if row["side"] == "buy" else "매도", "전략": row["strategy"],
-             "수량": row["quantity"], "체결가": won(row["price"]), "사유": row["message"],
+             "수량": row["quantity"], "체결가": won(row["price"]), "체결금액": won(row["price"] * row["quantity"]), "사유": row["message"],
              "실현손익": won(row["realized_pnl"]) if row["realized_pnl"] is not None else "—"}
             for row in fills[:100]
         ]), hide_index=True)
