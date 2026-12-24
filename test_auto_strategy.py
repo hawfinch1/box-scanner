@@ -168,6 +168,21 @@ class StrategyRules(unittest.TestCase):
         client.rpc.assert_not_called()
         client.rpc.assert_not_called()
         tick('98.51', 10)
+        client.rpc.assert_not_called()
+        with patch.object(w, "fetch_rebound_bars", return_value=None):
+            tick('98.52', 11)
+        client.rpc.assert_not_called()
+
+        tick('98.00', 12)
+        tick('98.50', 13)
+        tick('98.51', 14)
+        tick('98.52', 15)
+        bars = pd.DataFrame(
+            {"high": [98.6] * 5 + [98.9], "low": [98.0] * 6,
+             "close": [98.5] * 5 + [98.8]},
+            index=pd.date_range(clock + pd.Timedelta(minutes=10), periods=6, freq="min"))
+        with patch.object(w, "fetch_rebound_bars", return_value=bars):
+            tick('98.80', 16)
         client.rpc.assert_called_once()
         rebound = client.rpc.call_args.args[1]['p']
         self.assertEqual((rebound['strategy'], rebound['lo'], rebound['hi']),

@@ -6,7 +6,7 @@ import box
 from indicators import indicators
 
 TARGETS = (1.5, 2.0, 3.0, 3.5)
-RULES_VERSION = "turnover-and-alignment-v6"
+RULES_VERSION = "nasdaq-rebound-five-minute-v7"
 LIVE_MIN_TURNOVER_USD = 2_500_000
 
 LOWER_CONFIRMATION = D('1.005')
@@ -31,6 +31,28 @@ def candidate(history, day, price, volume, *, min_value=5_000_000):
         wicks = completed.Low[(completed.Low > 0) & (completed.Low < lower)
                               & (completed.Low < completed[['Open', 'Close']].min(axis=1))]
         return lower, upper, wicks.min() if not wicks.empty else None
+
+
+def repeated_support(closes, lower, upper):
+    touch = closes <= lower + .2 * (upper - lower)
+    lows = closes[touch].groupby((~touch).cumsum()[touch]).min()
+    return float(lows.median()) if len(lows) >= 2 else None
+
+
+def domestic_support_box(history, day, price, volume, min_value):
+    if len(history) < 120 or volume is None:
+        return None
+    recent = history.Close.tail(19)
+    if max(recent.max(), price) > min(recent.min(), price) * 1.15 + 1e-9:
+        return None
+    bar = pd.DataFrame([dict(Close=price, Volume=volume)], index=[pd.Timestamp(day)])
+    found = box.detect_box(pd.concat([history.tail(119), bar]), box.BoxParams(
+        min_days=20, max_days=120, max_width_pct=15, min_touches=2, min_daily_vol_pct=.3))
+    if found and found["avg_value"] >= min_value:
+        closes = history.loc[history.index >= pd.Timestamp(found["start"]), "Close"]
+        support = repeated_support(closes, found["lower"], found["upper"])
+        if support is not None:
+            return D(str(support)), D(str(found["upper"]))
 
 
 def trends(history, *, upper_include_120=True):
