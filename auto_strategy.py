@@ -6,9 +6,11 @@ import box
 from indicators import indicators
 
 TARGETS = (1.5, 2.0, 3.0, 3.5)
-RULES_VERSION = "nasdaq-d-support-v9"
+RULES_VERSION = "nasdaq-d-support-v10"
 LIVE_MIN_TURNOVER_USD = 2_500_000
 D_MIN_TURNOVER_USD = 1_250_000
+D_STOP_TAG = "지지선 −1.5% 손절"
+AUTO_BUY_ORDER = "entry_order:paper_orders!paper_auto_lots_id_fkey(message)"
 
 LOWER_CONFIRMATION = D('1.005')
 
@@ -89,9 +91,18 @@ def rebound_signal(before, minute, price, high, low):
     return (minute, price, armed, closes), False
 
 
+def rebound_stop_pct(lot):
+    message = (lot.get("entry_order") or {}).get("message") or ""
+    return D("1.5") if D_STOP_TAG in message.split(" · ") else D("1")
+
+
+def rebound_stop(lot):
+    return D(str(lot['lo'])) * (1 - rebound_stop_pct(lot) / 100)
+
+
 def rebound_levels(lot):
     entry = D(str(lot['entry']))
-    stop = D(str(lot['lo'])) * D('.99')
+    stop = rebound_stop(lot)
     risk = entry - stop
     return stop, entry + risk/2, entry + risk
 
@@ -100,8 +111,8 @@ def decision(lot, price, volume, prior_volume, volume_failed, last_session, sess
     if last_session:
         return '20거래일 만기'
     if lot['strategy'] != '상단 돌파':
-        if lot['strategy'] == '하단 반등' and price <= D(str(lot['lo']))*D('.99'):
-            return '하단 1% 이탈'
+        if lot['strategy'] == '하단 반등' and price <= rebound_stop(lot):
+            return f'하단 {rebound_stop_pct(lot):g}% 이탈'
         if lot['strategy'] == '하단 반등' and lot.get('rebound_half_r') is not None:
             _, _, take_profit = rebound_levels(lot)
             if price >= take_profit:

@@ -99,6 +99,15 @@ class StrategyRules(unittest.TestCase):
                 self.assertIsNone(r.decision(lot, limit, 250, 100, False, False))
                 self.assertTrue(r.decision(lot, limit-D(".01"), 250, 100, False, False).endswith("수익 방어"))
 
+    def test_d_stop_is_fixed_by_entry_reason(self):
+        legacy = {"entry": 101, "lo": 100, "strategy": "하단 반등", "rebound_half_r": False}
+        new = dict(legacy, entry_order={"message": f"하단 반등 매수 · D 반복 지지선 · {r.D_STOP_TAG} · QQQ 상대강도 통과"})
+        self.assertEqual(r.rebound_levels(legacy), (D("99"), D("102"), D("103")))
+        self.assertEqual(r.rebound_levels(new), (D("98.5"), D("102.25"), D("103.5")))
+        self.assertIsNone(r.decision(new, D("99"), None, None, False, False, 2))
+        self.assertEqual(r.decision(new, D("98.5"), None, None, False, False, 2), "하단 1.5% 이탈")
+        self.assertEqual(r.decision(new, D("103.5"), None, None, False, False, 2), "+1R 전량 익절")
+
     def test_worker_scanned_symbol_crosses_then_exits(self):
         client = Mock()
         day = pd.Timestamp('2026-12-07').date()
@@ -179,7 +188,7 @@ class StrategyRules(unittest.TestCase):
         qqq.iloc[-1, qqq.columns.get_loc("close")] = 97
         with patch.object(w, "fetch_rebound_bars", side_effect=lambda key: qqq if key == "QQQ" else session_bars):
             tick('98.52', 8)
-        self.assertIn("D 반복 지지선 · QQQ 상대강도 통과", client.rpc.call_args.args[1]["p"]["reason"])
+        self.assertIn(f"D 반복 지지선 · {r.D_STOP_TAG} · QQQ 상대강도 통과", client.rpc.call_args.args[1]["p"]["reason"])
         client.rpc.reset_mock()
         previous.clear()
         previous.update(setup)

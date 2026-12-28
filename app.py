@@ -13,11 +13,11 @@ import box
 import history_cases
 import outcomes
 import auto_strategy
-if getattr(auto_strategy, "RULES_VERSION", None) != "nasdaq-d-support-v9":
+if getattr(auto_strategy, "RULES_VERSION", None) != "nasdaq-d-support-v10":
     import importlib
     importlib.reload(auto_strategy)
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 25:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 26:
     import importlib
     import kr_auto_ui
     import paper_market

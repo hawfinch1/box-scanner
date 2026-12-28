@@ -244,7 +244,7 @@ def watch_tick(client, scanner, previous):
         previous.clear()
         return
     configs = client.rows('paper_auto_config',service=True)
-    lots = client.rows('paper_auto_lots',params={'closed':'is.null'},service=True)
+    lots = client.rows('paper_auto_lots',params={'closed':'is.null','select':f'*,{rules.AUTO_BUY_ORDER}'},service=True)
     if not any(c['enabled'] for c in configs) and not lots:
         return
     with scanner.lock:
@@ -380,7 +380,7 @@ def watch_tick(client, scanner, previous):
                                 marks[mark_key] = str(Decimal(str(closed_mark(region,symbol,today))) *
                                                       (fx if region=='us' else 1))
                         marked = True
-                    reason = '하단 반등 매수 · D 반복 지지선' if strategy == '하단 반등' else strategy+' 매수'
+                    reason = f'하단 반등 매수 · D 반복 지지선 · {rules.D_STOP_TAG}' if strategy == '하단 반등' else strategy+' 매수'
                     if strategy == '하단 반등' and relative_filter:
                         reason += ' · QQQ 상대강도 통과'
                     trade(uid,sym,strategy,'buy',reason)

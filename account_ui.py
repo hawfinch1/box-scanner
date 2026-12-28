@@ -11,12 +11,12 @@ import requests
 import streamlit as st
 from exchange_calendars import get_calendar
 
-from auto_strategy import LOWER_CONFIRMATION, TARGETS, rebound_levels
+from auto_strategy import AUTO_BUY_ORDER, LOWER_CONFIRMATION, TARGETS, rebound_levels
 from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 25
+ACCOUNT_UI_VERSION = 26
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "나스닥 자동매매", "국내 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -713,7 +713,7 @@ def render_auto_scan(client, enabled):
     try:
         status = client.rows("paper_auto_status")
         lots = client.rows("paper_auto_lots", params={"closed": "is.null", "order": "bought.desc",
-                           "select": "symbol,strategy,entry,qty,bought,lo,hi,extended,target,rebound_half_r"})
+                           "select": f"symbol,strategy,entry,qty,bought,lo,hi,extended,target,rebound_half_r,{AUTO_BUY_ORDER}"})
     except AccountError as exc:
         st.warning(str(exc))
         return
@@ -739,6 +739,7 @@ def render_auto_scan(client, enabled):
                    f"현재 조건 충족 {row['candidates']}종목 · {row['elapsed']}초")
     snapshots = row.get("candidate_rows") or []
     st.caption("하단 D 반복 지지선은 20~120거래일 · 폭 15% 이하 · 양쪽 2회 터치 · 평균 거래대금 125만 달러 이상. 지지선 위 0.5% 반등이 2분 연속 확인되면 매수를 검토함.")
+    st.caption("나스닥 D 신규 매수는 지지선 −1.5% 손절 · +1R 전량 익절. 기존 보유분은 매수 당시 기준 적용.")
     if snapshots:
         price_column = st.column_config.NumberColumn(format="$%.2f")
         st.dataframe([_auto_watch_row(snapshot, now, connected and market_open and scan_current, enabled)
