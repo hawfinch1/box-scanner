@@ -6,8 +6,9 @@ import box
 from indicators import indicators
 
 TARGETS = (1.5, 2.0, 3.0, 3.5)
-RULES_VERSION = "nasdaq-rebound-qqq-v8"
+RULES_VERSION = "nasdaq-d-support-v9"
 LIVE_MIN_TURNOVER_USD = 2_500_000
+D_MIN_TURNOVER_USD = 1_250_000
 
 LOWER_CONFIRMATION = D('1.005')
 
@@ -39,7 +40,7 @@ def repeated_support(closes, lower, upper):
     return float(lows.median()) if len(lows) >= 2 else None
 
 
-def domestic_support_box(history, day, price, volume, min_value):
+def repeated_support_box(history, day, price, volume, min_value):
     if len(history) < 120 or volume is None:
         return None
     recent = history.Close.tail(19)
@@ -53,6 +54,10 @@ def domestic_support_box(history, day, price, volume, min_value):
         support = repeated_support(closes, found["lower"], found["upper"])
         if support is not None:
             return D(str(support)), D(str(found["upper"]))
+
+
+# Preserve the domestic worker's established entry point.
+domestic_support_box = repeated_support_box
 
 
 def trends(history, *, upper_include_120=True):

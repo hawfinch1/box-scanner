@@ -13,11 +13,11 @@ import box
 import history_cases
 import outcomes
 import auto_strategy
-if getattr(auto_strategy, "RULES_VERSION", None) != "nasdaq-rebound-qqq-v8":
+if getattr(auto_strategy, "RULES_VERSION", None) != "nasdaq-d-support-v9":
     import importlib
     importlib.reload(auto_strategy)
 import account_ui
-if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 24:
+if getattr(account_ui, "ACCOUNT_UI_VERSION", None) != 25:
     import importlib
     import kr_auto_ui
     import paper_market
@@ -151,7 +151,7 @@ with st.expander("전략 연구실 · 백테스트 결과"):
         st.session_state["public_strategy_daily"] = snapshot
     daily = snapshot or st.session_state.get("public_strategy_daily")
     with matrix_tab:
-        st.caption("국내 D 반복 지지선과 나스닥 5분 고가 회복을 기준으로 신규 매수 5개와 매도 5개를 비교함. 시장별 30개 조합.")
+        st.caption("국내 D 반복 지지선과 나스닥의 이전 5분 고가 회복을 기준으로 신규 매수 5개와 매도 5개를 비교함. 시장별 30개 조합.")
         st.caption("시드 1,000만원 · 회당 50만원 · 현금 15% · 편도 수수료와 체결 오차 각 0.05% · 신호 확인 후 다음 분봉 시가 체결")
         st.caption("승률은 매도 체결 기준이며 분할 매도는 건별 집계. 시장 상대강도는 KODEX 200·QQQ 대비 당일 수익률. 과거 종목 목록이 없는 날은 최초 확보 목록 사용.")
         matrix = load_daily_research("strategy_rebound_matrix.json")
@@ -164,7 +164,7 @@ with st.expander("전략 연구실 · 백테스트 결과"):
                 f"마지막 거래일 분봉 {group['covered']:,}/{group['requested']:,}종목"
             )
             if group["market"] == "나스닥":
-                st.markdown("**QQQ 상대강도 켜짐·꺼짐 비교**")
+                st.markdown("**이전 5분 고가 회복의 QQQ 상대강도 비교**")
                 st.caption("두 조건 모두 1R 전량 익절을 적용한 1분봉 백테스트이며, 매일 누적 갱신함.")
                 comparison = {
                     "시장별 기준 / 1R 전량": "꺼짐 · 기존 5분 고가 회복",

@@ -19,7 +19,7 @@ import requests
 from exchange_calendars import get_calendar
 
 import auto_strategy as rules
-from rebound_live import QQQ_FILTER_KEY, beats_qqq, confirm_rebound_high, fetch_rebound_bars
+from rebound_live import QQQ_FILTER_KEY, beats_qqq, fetch_rebound_bars
 import box
 from paper_client import AccountClient, AccountError, configuration
 from paper_intraday import parse_quote
@@ -82,6 +82,7 @@ class Scanner:
         self.frames = {}
         self.names = {}
         self.watch = {}
+        self.support_boxes = {}
         self.stats = {}
         self.watched_quotes = {}
         self.state_path = Path(__file__).with_name('.auto-watch.sqlite3-v6')
@@ -100,11 +101,18 @@ class Scanner:
                 raise RuntimeError(f'No confirmed histories for {prior}')
             with self.lock:
                 self.day, self.frames = day, frames
+                self.support_boxes = {}
                 self.names, self.watch = listing.to_dict('index'), {}
                 self.watched_quotes = {}
                 with closing(sqlite3.connect(self.state_path)) as db, db:
                     db.execute('create table if not exists boxes(day text,symbol text,params text,primary key(day,symbol))')
                     db.execute('delete from boxes where day<>?',(str(day),))
+                    db.execute('create table if not exists support_boxes(day text,symbol text,params text,primary key(day,symbol))')
+                    db.execute('delete from support_boxes where day<>?',(str(day),))
+                    for symbol, raw in db.execute('select symbol,params from support_boxes where day=?',(str(day),)):
+                        if symbol in frames:
+                            support, upper, enabled = json.loads(raw)
+                            self.support_boxes[symbol] = (Decimal(support), Decimal(upper), enabled)
                     for symbol, raw_params in db.execute('select symbol,params from boxes where day=?',(str(day),)):
                         lo, hi, flags, *wick = json.loads(raw_params)
                         if symbol in frames:
@@ -116,11 +124,18 @@ class Scanner:
         started = time.monotonic()
         self.prepare(day)
         quotes = bulk_quotes(set(self.names))
-        found = {}
+        found, found_support = {}, {}
         for key, q in quotes.items():
             frame = self.frames.get(key)
             if frame is None:
                 continue
+            if key in self.support_boxes:
+                found_support[key] = self.support_boxes[key]
+            else:
+                levels = rules.repeated_support_box(frame, day, float(q['price']), q['volume'], rules.D_MIN_TURNOVER_USD)
+                if levels:
+                    _, enabled = rules.trends(frame, upper_include_120=False)
+                    found_support[key] = (*levels, enabled)
             bounds = rules.candidate(frame, day, float(q['price']), q['volume'],
                                      min_value=rules.LIVE_MIN_TURNOVER_USD)
             if bounds:
@@ -140,18 +155,28 @@ class Scanner:
                                    (str(day),key,json.dumps([str(lo),str(hi),flags,
                                                            str(rebound_low) if rebound_low is not None else None])))
                         self.watch[key] = value
+                for key, (support, upper, enabled) in found_support.items():
+                    if key not in self.support_boxes:
+                        db.execute('insert or ignore into support_boxes values(?,?,?)',
+                                   (str(day), key, json.dumps([str(support), str(upper), enabled])))
+                        self.support_boxes[key] = support, upper, enabled
+            rows = []
+            for symbol in sorted(self.watch.keys() | self.support_boxes.keys()):
+                lo, hi, flags, _ = self.watch.get(symbol, (None, None, (False, False), None))
+                support, ceiling, lower_ready = self.support_boxes.get(symbol, (None, None, False))
+                rows.append({
+                    'symbol': symbol, 'code': self.names[symbol]['Code'], 'name': self.names[symbol]['Name'],
+                    'lower': float(lo) if lo is not None else None, 'upper': float(hi) if hi is not None else None,
+                    'rebound_low': float(support) if support is not None else None,
+                    'rebound_upper': float(ceiling) if ceiling is not None else None,
+                    'upper_ready': bool(flags[0]), 'lower_ready': bool(lower_ready),
+                    'candidate': symbol in found or symbol in found_support, **display_quote(quotes.get(symbol)),
+                })
             self.stats = dict(scan_at=pd.Timestamp.now(tz='UTC').isoformat(),universe=len(self.names),
-                              fresh=len(quotes),candidates=len(found),elapsed=round(time.monotonic()-started,2),
-                              candidate_rows=[
-                                  {'symbol': symbol, 'code': self.names[symbol]['Code'],
-                                   'name': self.names[symbol]['Name'], 'lower': float(lo), 'upper': float(hi),
-                                   'rebound_low': float(rebound_low) if rebound_low is not None else None,
-                                   'upper_ready': bool(flags[0]), 'lower_ready': bool(flags[1]),
-                                   'candidate': symbol in found, **display_quote(quotes.get(symbol))}
-                                  for symbol, (lo, hi, flags, rebound_low) in sorted(self.watch.items())
-                              ])
-        LOG.info('scan universe=%d histories=%d fresh=%d candidates=%d watched=%d',
-                 len(self.names),len(self.frames),len(quotes),len(found),len(self.watch))
+                              fresh=len(quotes),candidates=len(found.keys() | found_support.keys()),
+                              elapsed=round(time.monotonic()-started,2),candidate_rows=rows)
+        LOG.info('scan universe=%d histories=%d fresh=%d upper=%d D-support=%d',
+                 len(self.names),len(self.frames),len(quotes),len(self.watch),len(self.support_boxes))
 
     def status_payload(self):
         with self.lock:
@@ -225,17 +250,20 @@ def watch_tick(client, scanner, previous):
     with scanner.lock:
         valid = scanner.day == today
         watch = scanner.watch.copy() if valid else {}
+        support_boxes = scanner.support_boxes.copy() if valid else {}
         names = scanner.names
         frames = scanner.frames if valid else {}
     if closing is not None:
         watch = {}
+        support_boxes = {}
         lots = [l for l in lots if len(CAL.sessions_in_range(l['bought'],today))>=20
                 or (l.get('rebound_half_r') is False and
                     len(CAL.sessions_in_range(l['bought'],today)) <= 3)]
-    quotes = bulk_quotes(set(watch) | {l['symbol'] for l in lots}, closing)
+    watched = watch.keys() | support_boxes.keys()
+    quotes = bulk_quotes(watched | {l['symbol'] for l in lots}, closing)
     with scanner.lock:
         if scanner.day in (None, today):
-            scanner.watched_quotes.update({symbol: quote for symbol, quote in quotes.items() if symbol in watch})
+            scanner.watched_quotes.update({symbol: quote for symbol, quote in quotes.items() if symbol in watched})
     if not quotes:
         return
     fx, fx_day = fx_for(today-dt.timedelta(days=1))
@@ -259,10 +287,10 @@ def watch_tick(client, scanner, previous):
         ident = uuid.uuid5(uuid.NAMESPACE_URL,'|'.join([uid,symbol,strategy,side,q['observed_at']]))
         if lot:
             lo, hi = lot['lo'], lot['hi']
+        elif strategy == '하단 반등':
+            lo, hi, _ = support_boxes[symbol]
         else:
-            lo, hi, _, rebound_low = watch[symbol]
-            if strategy == '하단 반등':
-                lo = rebound_low
+            lo, hi, _, _ = watch[symbol]
         name = names.get(symbol,{})
         payload = dict(user=uid,order=str(ident),symbol=symbol,code=name.get('Code',symbol.split('.')[0]),
                        name=name.get('Name',symbol),strategy=strategy,side=side,price=str(q['price']),
@@ -307,7 +335,7 @@ def watch_tick(client, scanner, previous):
             if key[0]==uid and key[1]!=config['changed_at']:
                 del previous[key]
         marked = False
-        for sym,(_,hi,(upper_ready,rebound_ready),rebound_low) in watch.items():
+        for sym in (*watch, *sorted(support_boxes.keys() - watch.keys())):
             q = quotes.get(sym)
             if not q or pd.Timestamp(q['observed_at']) <= pd.Timestamp(config['changed_at']):
                 continue
@@ -315,37 +343,29 @@ def watch_tick(client, scanner, previous):
             before = previous.get(key)
             if before and q['observed_at'] <= before[0]:
                 continue
-            rebound_state, rebound, pending = None, False, None
-            relative_filter = False
-            if rebound_ready and rebound_low is not None:
+            rebound_state, rebound, relative_filter = None, False, False
+            bottom = support_boxes.get(sym)
+            if bottom and bottom[2]:
+                support, ceiling, _ = bottom
                 minute = pd.Timestamp(q['observed_at']).floor('min')
-                rebound_state, setup = rules.rebound_signal(
-                    before[2] if before else None, minute, q['price'], hi, rebound_low)
-                pending = before[3] if before and len(before) > 3 else None
-                one = pd.Timedelta(minutes=1)
-                if setup and pending is None:
-                    pending = minute, minute - one
-                if pending and minute == now.floor('min'):
-                    charts = None
-                    if minute - one == pending[1] + one:
-                        if sym not in rebound_charts:
-                            rebound_charts[sym] = fetch_rebound_bars(sym)
-                        charts = rebound_charts[sym]
-                    start = pending[0]
-                    pending, rebound = confirm_rebound_high(
-                        pending, minute, q['price'], rebound_low, hi, charts)
-                    if rebound:
-                        relative_filter = qqq_filter_enabled(uid)
-                        if relative_filter is True:
-                            if "QQQ" not in rebound_charts:
-                                rebound_charts["QQQ"] = fetch_rebound_bars("QQQ")
-                            opening = CAL.session_open(pd.Timestamp(today))
-                            rebound = beats_qqq(charts, rebound_charts["QQQ"], opening, minute - one)
-                        elif relative_filter is None:
+                rebound_state, rebound = rules.rebound_signal(
+                    before[2] if before else None, minute, q['price'], ceiling, support)
+                if rebound and (uid,sym,'하단 반등') not in occupied:
+                    relative_filter = qqq_filter_enabled(uid)
+                    if relative_filter is True:
+                        if minute != now.floor('min'):
                             rebound = False
-                        if not rebound:
-                            pending = (start, minute - one)
-            upper = bool(before and upper_ready and before[1] < hi*Decimal('1.02') <= q['price'])
+                        else:
+                            for symbol in (sym, "QQQ"):
+                                if symbol not in rebound_charts:
+                                    rebound_charts[symbol] = fetch_rebound_bars(symbol)
+                            opening = CAL.session_open(pd.Timestamp(today))
+                            rebound = beats_qqq(rebound_charts[sym], rebound_charts["QQQ"], opening,
+                                                minute - pd.Timedelta(minutes=1))
+                    elif relative_filter is None:
+                        rebound = False
+            top = watch.get(sym)
+            upper = bool(before and top and top[2][0] and before[1] < top[1]*Decimal('1.02') <= q['price'])
             if upper or rebound:
                 for strategy, triggered in (('상단 돌파',upper),('하단 반등',rebound)):
                     if not triggered:
@@ -360,11 +380,11 @@ def watch_tick(client, scanner, previous):
                                 marks[mark_key] = str(Decimal(str(closed_mark(region,symbol,today))) *
                                                       (fx if region=='us' else 1))
                         marked = True
-                    reason = '하단 반등 매수 · 직전 5분 고가 회복' if strategy == '하단 반등' else strategy+' 매수'
+                    reason = '하단 반등 매수 · D 반복 지지선' if strategy == '하단 반등' else strategy+' 매수'
                     if strategy == '하단 반등' and relative_filter:
                         reason += ' · QQQ 상대강도 통과'
                     trade(uid,sym,strategy,'buy',reason)
-            previous[key] = (q['observed_at'],q['price'],rebound_state,pending)
+            previous[key] = (q['observed_at'],q['price'],rebound_state)
 
 
 def main():

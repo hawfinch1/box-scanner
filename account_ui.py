@@ -16,7 +16,7 @@ from paper_client import AccountClient, AccountError, configuration
 from paper_market import closed_market_quote, confirmed_prices, exchange_rate, next_order_date, sync_orders
 from paper_portfolio import estimate_order, position_totals, order_rows
 
-ACCOUNT_UI_VERSION = 24
+ACCOUNT_UI_VERSION = 25
 ACCOUNT_SECTIONS = ["계좌 현황", "주문하기", "주문·체결내역", "관심종목·설정", "나스닥 자동매매", "국내 자동매매"]
 
 def enter_account(symbol=None, section="계좌 현황", force_side=None):
@@ -639,8 +639,8 @@ def render_manual_account(client, user_id, section):
 def render_auto_settings(client, user_id):
     configs = client.rows("paper_auto_config")
     cfg = configs[0] if configs else {}
-    st.write("나스닥 전체 · 1분 스캔 · 최소 30일 / 최대 120일 · 폭 15% 이하 · 양쪽 3회 터치")
-    st.caption("거래대금 250만 달러 이상 · 상단 5 > 20 > 60일선 · 하단 반등 · 1회 50만 원 · 현금 15% 유지")
+    st.write("나스닥 전체 · 1분 스캔 · 상단 돌파 박스 30~120거래일 · 폭 15% 이하 · 양쪽 3회 터치")
+    st.caption("거래대금 250만 달러 이상 · 상단 5 > 20 > 60일선 · 하단 D 반복 지지선 · 1회 50만 원 · 현금 15% 유지")
     st.write("신규 진입 설정: " + ("활성" if cfg.get("enabled") else "꺼짐"))
     saved_target = float(cfg.get("target", 3))
     target = st.radio("상단 돌파 1차 익절률(%)", TARGETS, index=TARGETS.index(saved_target), horizontal=True)
@@ -738,13 +738,13 @@ def render_auto_scan(client, enabled):
         st.caption(f"최근 스캔 {_auto_kst(scan_at)} KST · 최신 시세 {row['fresh']}/{row['universe']}종목 · "
                    f"현재 조건 충족 {row['candidates']}종목 · {row['elapsed']}초")
     snapshots = row.get("candidate_rows") or []
-    st.caption("하단 반등은 아래꼬리 위 0.5%에서 1분봉 2개를 확인한 뒤, 10분 안에 직전 5분 고가를 종가로 넘으면 매수합니다. 최신 분봉이 없으면 진입을 건너뜁니다.")
+    st.caption("하단 D 반복 지지선은 20~120거래일 · 폭 15% 이하 · 양쪽 2회 터치 · 평균 거래대금 125만 달러 이상. 지지선 위 0.5% 반등이 2분 연속 확인되면 매수를 검토함.")
     if snapshots:
         price_column = st.column_config.NumberColumn(format="$%.2f")
         st.dataframe([_auto_watch_row(snapshot, now, connected and market_open and scan_current, enabled)
                       for snapshot in snapshots], hide_index=True, column_config={
                           label: price_column for label in ("관측가", "고정 하단", "고정 상단", "상단 매수 기준",
-                                                           "아래꼬리 하단", "반등 확인선")
+                                                           "반등 기준선", "하단 전략 상단", "반등 확인선")
                       })
     else:
         st.info("최근 스캔에서 등록된 감시 후보가 없습니다." if scan_at is not None
@@ -794,8 +794,8 @@ def _auto_watch_row(snapshot, now, scanning, enabled):
     price, low, high = snapshot.get("price"), snapshot["lower"], snapshot["upper"]
     observed = snapshot.get("observed_at")
     upper = float(Decimal(str(high)) * Decimal("1.02")) if snapshot["upper_ready"] else None
-    wick = snapshot.get("rebound_low")
-    rebound = float(Decimal(str(wick)) * LOWER_CONFIRMATION) if wick is not None and snapshot["lower_ready"] else None
+    support = snapshot.get("rebound_low")
+    rebound = float(Decimal(str(support)) * LOWER_CONFIRMATION) if support is not None and snapshot["lower_ready"] else None
     if not scanning:
         state = "최근 스캔 참고"
     elif not enabled:
@@ -810,7 +810,7 @@ def _auto_watch_row(snapshot, now, scanning, enabled):
             "박스": "최근 스캔 충족" if snapshot.get("candidate", True) else "등록 후 추적 중",
             "관측가": price, "고정 하단": low, "고정 상단": high, "상단 매수 기준": upper,
             "상단 기준까지(%)": round((upper / price - 1) * 100, 2) if upper and price else None,
-            "아래꼬리 하단": wick, "반등 확인선": rebound,
+            "반등 기준선": support, "하단 전략 상단": snapshot.get("rebound_upper"), "반등 확인선": rebound,
             "상태": state, "관측 시각(KST)": _auto_kst(observed)}
 
 

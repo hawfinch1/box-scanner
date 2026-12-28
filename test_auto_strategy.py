@@ -114,6 +114,7 @@ class StrategyRules(unittest.TestCase):
                     patch.object(w.box, 'fetch_many', return_value={symbol: history}), \
                     patch.object(w, 'bulk_quotes', return_value=first_quote), \
                     patch.object(r, 'candidate', return_value=(100, 110, 98)), \
+                    patch.object(r, 'repeated_support_box', return_value=(D('98'), D('108'))), \
                     patch.object(r, 'trends', return_value=(True, True)):
                 scanner.scan(day)
                 self.assertEqual(scanner.stats['candidate_rows'][0]['code'], 'AAPL')
@@ -156,56 +157,38 @@ class StrategyRules(unittest.TestCase):
         records['paper_auto_lots'] = []
         cfg['enabled'] = True
         client.rpc.reset_mock()
-        tick('100.5', 3)
+        # D-only candidates still receive quotes and can trade independently.
+        scanner.watch.clear()
+        tick('97.99', 3)
+        tick('98.00', 4)
+        tick('98.48', 5)
+        tick('98.50', 6)
+        tick('98.51', 7)
         client.rpc.assert_not_called()
-        tick('97.99', 4)
-        tick('98.00', 5)
-        tick('98.49', 6)
-        client.rpc.assert_not_called()
-        tick('98.00', 7)
-        tick('98.49', 8)
-        tick('98.50', 9)
-        client.rpc.assert_not_called()
-        client.rpc.assert_not_called()
-        tick('98.51', 10)
-        client.rpc.assert_not_called()
-        with patch.object(w, "fetch_rebound_bars", return_value=None):
-            tick('98.52', 11)
-        client.rpc.assert_not_called()
-
-        tick('98.00', 12)
-        tick('98.50', 13)
-        tick('98.51', 14)
-        tick('98.52', 15)
-        bars = pd.DataFrame(
-            {"high": [98.6] * 5 + [98.9], "low": [98.0] * 6,
-             "close": [98.5] * 5 + [98.8]},
-            index=pd.date_range(clock + pd.Timedelta(minutes=10), periods=6, freq="min"))
         setup = previous.copy()
         opening = w.CAL.session_open(pd.Timestamp(day))
-        session_bars = bars.copy()
-        session_bars.loc[opening, "open"] = 100
-        qqq = pd.DataFrame({"open": [100, 100], "close": [100, 101]},
-                           index=[opening, bars.index[-1]])
+        signal = clock + pd.Timedelta(minutes=7)
+        session_bars = pd.DataFrame({"open": [100, 98.50], "close": [100, 98.51]}, index=[opening,signal])
+        qqq = pd.DataFrame({"open": [100, 100], "close": [100, 101]}, index=[opening,signal])
         records["paper_preferences"] = [{"settings": {w.QQQ_FILTER_KEY: True}}]
         with patch.object(w, "fetch_rebound_bars", side_effect=lambda key: qqq if key == "QQQ" else session_bars):
-            tick('98.80', 16)
+            tick('98.52', 8)
         client.rpc.assert_not_called()
         previous.clear()
         previous.update(setup)
         qqq.iloc[-1, qqq.columns.get_loc("close")] = 97
         with patch.object(w, "fetch_rebound_bars", side_effect=lambda key: qqq if key == "QQQ" else session_bars):
-            tick('98.80', 16)
-        self.assertIn("QQQ 상대강도 통과", client.rpc.call_args.args[1]["p"]["reason"])
+            tick('98.52', 8)
+        self.assertIn("D 반복 지지선 · QQQ 상대강도 통과", client.rpc.call_args.args[1]["p"]["reason"])
         client.rpc.reset_mock()
         previous.clear()
         previous.update(setup)
         records["paper_preferences"] = []
-        with patch.object(w, "fetch_rebound_bars", return_value=bars) as fetch:
-            tick('98.80', 16)
-        fetch.assert_called_once_with(symbol)
+        with patch.object(w, "fetch_rebound_bars") as fetch:
+            tick('98.52', 8)
+        fetch.assert_not_called()
         client.rpc.assert_called_once()
         rebound = client.rpc.call_args.args[1]['p']
         self.assertEqual((rebound['strategy'], rebound['lo'], rebound['hi']),
-                         ('하단 반등', '98', '110'))
+                         ('하단 반등', '98', '108'))
         self.assertTrue(rebound['confirmed_rebound'])
