@@ -118,7 +118,7 @@ def load_daily_research(filename="strategy_research_daily.json?research=six-v2")
         f"strategy-research-data/{filename}"
     )
     try:
-        response = requests.get(url, params={"v": int(dt.datetime.now(dt.timezone.utc).timestamp()) // 300} if filename == "strategy_rebound_matrix.json" else None, timeout=(2, 3))
+        response = requests.get(url, params={"v": int(dt.datetime.now(dt.timezone.utc).timestamp()) // 300} if filename.endswith("_matrix.json") else None, timeout=(2, 3))
         response.raise_for_status()
         payload = response.json()
         if payload["version"] == 1 and isinstance(payload["groups"], list):
@@ -143,13 +143,57 @@ st.title("📦 박스권 스캐너")
 st.caption("최근 일정 기간 좁은 가격 범위 안에서 오르내린 **횡보 후보** 종목을 찾아줍니다. "
            "국내(코스피·코스닥)와 미국(나스닥)을 지원합니다.")
 with st.expander("전략 연구실 · 백테스트 결과"):
-    matrix_tab, five_tab, daily_tab, boundaries_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
-        ["하단 매수·매도 조합", "6개 전략 비교", "매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
+    upper_tab, matrix_tab, five_tab, daily_tab, boundaries_tab, korea_tab, individual_tab, portfolio_tab = st.tabs(
+        ["상단 돌파 60조합", "하단 매수·매도 조합", "6개 전략 비교", "매일 자동 비교", "박스 경계 비교", "국내 조건 비교", "과거 개별 비교", "과거 병행 비교"]
     )
     snapshot = load_daily_research()
     if snapshot is not None:
         st.session_state["public_strategy_daily"] = snapshot
     daily = snapshot or st.session_state.get("public_strategy_daily")
+    with upper_tab:
+        st.caption("시장별 매수 6종 × 매도 5종 · 각 1,000만원 · 회당 50만원 · 현금 15% · 최대 20거래일")
+        st.caption("신호 다음 분봉 시가 체결 · 편도 수수료와 체결 오차 각 0.05% · 승률은 분할 매도를 포함한 매도 체결 기준")
+        with st.expander("매수 A~F · 매도 ①~⑤ 조건 보기"):
+            st.markdown(
+                "**A** 장중 박스 30~120일, 양쪽 3회, 평균 거래대금 250만 달러 이상, "
+                "5일선 > 20일선 > 60일선, 20·60일선 상승, 상단 2% 돌파. **A⑤**가 기존 기준임.\n\n"
+                "**B~F** 전일 확정 박스 20~120일, 양쪽 2회, 125만 달러 이상, "
+                "5일선 > 20일선, 20일선 상승, 60일선 5거래일 변화율 −1% 이상. 모두 폭 15% 이하, Supertrend 상승.\n\n"
+                "**B** 최고 종가 1% 돌파 · **C** 반복 저항선 0.5% 돌파 · **D** C에 직전 20거래일 동시간 평균 누적 거래량 1.5배 적용. "
+                "반복 저항선은 박스 위쪽 20%에 진입한 각 구간의 최고 종가 중앙값임.\n\n"
+                "**E** 1% 돌파 후 30분 안에 상단을 지키며 0.5% 이내로 접근한 뒤 해당 봉 고가 돌파 · "
+                "**F** 상단 위로 개장 후 첫 5분간 저가가 상단 위에 유지됨.\n\n"
+                "**①** 기준선 재이탈 손절, 진입가와 기준선 차이만큼 상승 시 익절 · **②** −1% / +1.5% · **③** −1.5% / +2%\n\n"
+                "**④** −1.5% 손절, +1.5% 절반 익절 후 본전 또는 고점 대비 −0.7% 추적 매도 · "
+                "**⑤** 박스 재진입 손절, +2% 익절, 전일 거래량의 2.5배 이상이면 보유 연장, 최대 +10% 익절"
+            )
+        upper = load_daily_research("strategy_upper_matrix.json")
+        if upper:
+            st.session_state["upper_results"] = upper
+        groups_upper = (upper or st.session_state.get("upper_results", {})).get("groups", [])
+        if not groups_upper:
+            st.info("상단 비교 결과를 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.")
+        for group in groups_upper:
+            st.markdown(f"**{group['market']} · {group['start']} ~ {group['through']} · {group['sessions']}거래일**")
+            st.caption(
+                f"마지막 거래일 목록 {group['snapshot']} 기준 {group['requested']:,}종목 · 분봉 확보 {group['covered']:,} · "
+                f"일봉까지 확보 {group['eligible']:,} · D 거래량 비교 가능 신호가 있었던 날 {group['volume_days']}일"
+            )
+            if not group["volume_days"]:
+                st.info("D 5개 조합은 동시간 거래량 비교 자료가 부족해 성과를 비워 둠.")
+            frame = pd.DataFrame(group["rows"])
+            order = ["조건", "총손익(원)", "총수익률(%)", "매수", "매도", "체결", "승률(%)",
+                     "실현손익(원)", "평가손익(원)", "미청산", "MDD(%)", "Profit Factor", "최대 수익 체결 제외 실현손익(원)"]
+            frame = frame[order]
+            for col in frame:
+                if col.endswith("(원)") or col in ("매수", "매도", "체결", "미청산"):
+                    frame[col] = frame[col].astype("Int64")
+            st.dataframe(frame, hide_index=True, column_config={
+                col: st.column_config.NumberColumn(format="localized") for col in frame if col.endswith("(원)")
+            })
+            st.download_button(f"{group['market']} 30조합 CSV 저장", frame.to_csv(index=False).encode("utf-8-sig"),
+                               file_name=f"upper-{group['market']}-{group['through']}.csv", mime="text/csv")
+        st.caption("미청산 평가손익 포함 · 과거 목록이 없는 날은 최초 확보 목록을 사용해 생존 편향이 있을 수 있음. D는 거래량 이력이 있는 신호만 평가함.")
     with matrix_tab:
         st.caption("국내 D 반복 지지선과 나스닥의 이전 5분 고가 회복을 기준으로 신규 매수 5개와 매도 5개를 비교함. 시장별 30개 조합.")
         st.caption("시드 1,000만원 · 회당 50만원 · 현금 15% · 편도 수수료와 체결 오차 각 0.05% · 신호 확인 후 다음 분봉 시가 체결")

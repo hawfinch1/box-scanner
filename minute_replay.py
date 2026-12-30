@@ -329,6 +329,29 @@ def signals(hist, bars, previous, cfg, inverse=False, *, min_value=None, detecte
     return out
 
 
+def upper_exit(lot, bar, mode):
+    entry = lot["entry"]
+    if mode == "upper1":
+        if bar.Low <= lot["hi"]:
+            return "저항선 재이탈"
+        if bar.High >= entry + (entry - lot["hi"]):
+            return "+1R 익절"
+        return None
+    if mode == "upper4" and lot.get("partial_done"):
+        if bar.Low <= max(entry, lot["peak"] * .993):
+            return "잔여분 본전 또는 고점 대비 0.7% 추적"
+        return None
+    stop = .99 if mode == "upper2" else .985
+    if bar.Low <= entry * stop:
+        return "고정 손절"
+    target = 1.02 if mode == "upper3" else 1.015
+    if bar.High >= entry * target:
+        if mode == "upper4" and lot["qty"] >= 2:
+            return PARTIAL_TAKE
+        return "고정 익절"
+    return None
+
+
 def exit_reason(lot, bar, cfg, volume, age, qqq):
     entry = lot["entry"]
     px = bar.Close
@@ -344,6 +367,8 @@ def exit_reason(lot, bar, cfg, volume, age, qqq):
         if bar.High >= entry * 1.02:
             return "인버스 익절"
     elif lot["strategy"] == UP:
+        if cfg.research_exit in ("upper1", "upper2", "upper3", "upper4"):
+            return upper_exit(lot, bar, cfg.research_exit)
         if cfg.upper_retest and bar.Low <= lot["lo"]:
             return "재확인 저점 이탈"
         if bar.Low <= lot["hi"]:

@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+from urllib.error import URLError
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
@@ -80,9 +81,24 @@ def collect_kr(symbol, day, days):
 def collect_session(day, *, days=1, symbols=None):
     snapshot = ROOT / "universes-kr" / f"{day.date()}.json"
     snapshot.parent.mkdir(parents=True, exist_ok=True)
+    # Initialize the exchange calendar before starting concurrent downloads.
+    bounds(day, KR_SOURCE)
     if symbols is None:
-        symbols = kr_universe()
-        snapshot.write_text(json.dumps(symbols), encoding="utf8")
+        try:
+            symbols = kr_universe()
+            if not symbols:
+                raise ValueError("국내 종목 목록 없음")
+        except (URLError, requests.RequestException, ValueError, KeyError):
+            backups = [p for p in snapshot.parent.glob("????-??-??.json") if p.stem <= snapshot.stem]
+            if not backups:
+                raise
+            backup = max(backups)
+            LOG.warning("국내 종목 목록 조회 실패, %s 목록 사용", backup.stem)
+            symbols = json.loads(backup.read_text(encoding="utf8"))
+            if not symbols:
+                raise ValueError("국내 종목 백업 없음")
+        else:
+            snapshot.write_text(json.dumps(symbols), encoding="utf8")
     symbols = sorted(set(symbols) | set(KR_ETF))
     with (
         ThreadPoolExecutor(max_workers=4) as pool,

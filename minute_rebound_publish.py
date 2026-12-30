@@ -12,7 +12,7 @@ from minute_store import ROOT
 from minute_five import study as archive_study
 
 
-def results(market):
+def results(market, study=study):
     root, start, cases, _ = study(market)
     folders = completed(root)
     data = report(root, cases=cases)
@@ -37,13 +37,17 @@ def results(market):
 
 def publish():
     body = {"version": 1, "groups": [g for market in ("국내", "나스닥") if (g := results(market))]}
-    atomic_json(ROOT / "rebound-matrix-public.json", body)
+    publish_matrix(body, "rebound", "Refresh rebound entry and exit comparison")
+
+
+def publish_matrix(body, kind, message):
+    atomic_json(ROOT / f"{kind}-matrix-public.json", body)
     content = json.dumps(body, ensure_ascii=False, allow_nan=False, indent=2)
-    url = URL.rsplit("/", 1)[0] + "/strategy_rebound_matrix.json"
+    url = URL.rsplit("/", 1)[0] + f"/strategy_{kind}_matrix.json"
     with requests.Session() as client:
         client.headers.update({"Authorization": f"Bearer {credential()}", "Accept": "application/vnd.github+json"})
         old = client.get(url, params={"ref": BRANCH}, timeout=15)
-        payload = {"branch": BRANCH, "message": "Refresh rebound entry and exit comparison",
+        payload = {"branch": BRANCH, "message": message,
                    "content": base64.b64encode(content.encode("utf8")).decode("ascii")}
         if old.status_code != 404:
             old.raise_for_status()
